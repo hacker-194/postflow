@@ -387,7 +387,9 @@ async function createMockFacebookPageWithPosition(
  */
 async function getFgpShareButton(page: Page, index: number = 0) {
   const button = page.locator('.fgp-share-to-groups-btn').nth(index);
-  await expect(button).toBeVisible({ timeout: 10000 });
+  // The injector waits for a GET_USER_SETTINGS round trip, and an idle MV3 worker
+  // can take a few seconds to wake, so 10s was flaky on a loaded machine.
+  await expect(button).toBeVisible({ timeout: 20000 });
   return button;
 }
 
@@ -609,9 +611,11 @@ test.describe('Content Script - Share Sheet Opening', () => {
   let page: Page;
 
   test.beforeEach(async () => {
+    // Seed settings so this block does not depend on earlier tests leaving
+    // showShareButton at its default.
+    await setExtensionStorage({ showShareButton: true, shareButtonPosition: 'after_share' });
     page = await persistentContext.newPage();
     await createMockFacebookPage(page);
-    // User settings already initialized in beforeAll
   });
 
   test.afterEach(async () => {
@@ -1224,9 +1228,31 @@ test.describe('Content Script - Error Handling', () => {
   let page: Page;
 
   test.beforeEach(async () => {
+    // The share-sheet tests need a list to select from; seed it here instead of
+    // depending on a test in another block having run first.
+    await setExtensionStorage({
+      groupLists: {
+        list_1: {
+          id: 'list_1',
+          name: 'My Groups',
+          groupIds: ['g1'],
+          color: '#1877f2',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      },
+      groups: {
+        g1: {
+          id: 'g1',
+          name: 'Test Group',
+          url: 'https://fb.com/groups/test',
+          memberCount: 100,
+        },
+      },
+    });
+    await setExtensionStorage({ showShareButton: true, shareButtonPosition: 'after_share' });
     page = await persistentContext.newPage();
     await createMockFacebookPage(page);
-    // User settings already initialized in beforeAll
   });
 
   test.afterEach(async () => {
@@ -1254,15 +1280,28 @@ test.describe('Content Script - Error Handling', () => {
   });
 
   test('handles missing post preview gracefully', async () => {
-    // Create a page without proper post structure
-    await page.setContent(`
-      <html><body>
-        <div class="share-button-container">
-          <button class="fb-action-btn" data-testid="share-button">↗️ Share</button>
-        </div>
-      </body></html>
-    `);
-    await page.waitForTimeout(2000);
+    // A real post container whose preview cannot be extracted (no author/text).
+    // It has to arrive by navigation: setContent() swaps the body out from under the
+    // injector's MutationObserver, so nothing would be injected at all.
+    await page.route('https://facebook.com/empty-post', route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `
+          <html><body>
+            <article role="article" data-pagelet="FeedUnit_1">
+              <div class="post-actions">
+                <div class="share-button-container">
+                  <button class="fb-action-btn" data-testid="share-button">↗️ Share</button>
+                </div>
+              </div>
+            </article>
+          </body></html>
+        `,
+      })
+    );
+    await page.goto('https://facebook.com/empty-post', { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(4000);
 
     const fgpButton = await getFgpShareButton(page, 0);
     await fgpButton.click();

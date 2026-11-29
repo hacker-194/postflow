@@ -41,3 +41,5 @@ test-results/
 
 # Persistent E2E profile (manual WhatsApp/Facebook login)
 .e2e-profile/
+
+.trigger

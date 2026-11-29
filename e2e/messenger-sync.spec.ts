@@ -3,15 +3,20 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
 
+interface ExtractedGroup {
+  id: string;
+  name: string;
+}
+
 interface SyncGroupsResponse {
   success: boolean;
-  groups?: Array<{ id: string; name: string; [key: string]: unknown }>;
+  groups?: ExtractedGroup[];
   error?: string;
 }
 
-interface IndexedDBItem {
-  key: string;
-  value: { platform?: string; [key: string]: unknown };
+interface StoredGroupsResponse {
+  success: boolean;
+  data?: ExtractedGroup[];
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -71,126 +76,109 @@ async function openPopup(): Promise<Page> {
   return page;
 }
 
-async function openMessengerPage(): Promise<Page> {
-  const page = await persistentContext.newPage();
-  await page.goto(MESSENGER_URL, { waitUntil: 'networkidle', timeout: 60000 });
+/**
+ * Group sync needs a real session. messenger.com is served to logged-out visitors at
+ * the same URL, and isVisible() does not wait, so use the Facebook session cookie.
+ */
+async function skipUnlessLoggedIn(page: Page): Promise<void> {
+  const cookies = await page.context().cookies('https://www.facebook.com');
+  const loggedIn = cookies.some(cookie => cookie.name === 'c_user' && cookie.value !== '');
+  test.skip(!loggedIn, 'Messenger is not logged in in this profile; group sync needs a session');
+}
+
+/** Opens messenger.com in a new tab the same way the popup's Sync button does. */
+async function openMessenger(host: Page): Promise<Page> {
+  await host.evaluate(url => {
+    chrome.tabs.create({ url, active: true });
+  }, MESSENGER_URL);
+  const page = await persistentContext.waitForEvent('page', {
+    predicate: p => p.url().includes('messenger.com'),
+    timeout: 20000,
+  });
+  await page.waitForLoadState('domcontentloaded', { timeout: 60000 });
+  await skipUnlessLoggedIn(page);
+  // Let the chat list render before the background extracts from it.
+  await page.waitForTimeout(5000);
   return page;
+}
+
+async function syncMessenger(host: Page): Promise<SyncGroupsResponse> {
+  return host.evaluate(
+    () =>
+      new Promise<SyncGroupsResponse>(resolve => {
+        chrome.runtime.sendMessage({ type: 'SYNC_MESSENGER_GROUPS' }, response =>
+          resolve(response as SyncGroupsResponse)
+        );
+      })
+  );
+}
+
+async function storedMessengerGroups(host: Page): Promise<ExtractedGroup[]> {
+  const response = await host.evaluate(
+    () =>
+      new Promise<StoredGroupsResponse>(resolve => {
+        chrome.runtime.sendMessage({ type: 'GET_MESSENGER_GROUPS' }, result =>
+          resolve(result as StoredGroupsResponse)
+        );
+      })
+  );
+  return response.data ?? [];
 }
 
 test.describe('Messenger Group Sync', () => {
   test('opens messenger.com from popup and triggers SYNC_MESSENGER_GROUPS', async () => {
     const popupPage = await openPopup();
-    const messengerPage = await openMessengerPage();
+    let messengerPage: Page | undefined;
 
     try {
-      // Navigate to Settings tab to find sync button
-      await popupPage.getByRole('button', { name: 'Settings', exact: true }).click();
-      await expect(popupPage.getByRole('heading', { name: 'Appearance' })).toBeVisible();
+      await expect(popupPage.getByRole('button', { name: /Sync Messenger/i })).toBeVisible();
+      messengerPage = await openMessenger(popupPage);
 
-      // Click the "Sync Messenger Groups" button (assuming it exists in Settings)
-      const syncButton = popupPage.getByRole('button', { name: /sync.*messenger.*group/i });
-      await expect(syncButton).toBeVisible();
-      await syncButton.click();
-
-      // Wait for sync to complete - check for success message or loading state
-      await expect(popupPage.getByText(/sync.*complete|groups.*synced|groups.*found/i)).toBeVisible(
-        { timeout: 30000 }
-      );
-
-      // Verify groups are stored - check storage via background page
-      // Use chrome.runtime.sendMessage to verify groups in storage
-      const groupsStored = await messengerPage.evaluate(async extId => {
-        return new Promise<boolean>(resolve => {
-          chrome.runtime.sendMessage(extId, { type: 'GET_MESSENGER_GROUPS' }, response => {
-            resolve(!!response?.data?.length);
-          });
-        });
-      }, extensionId);
-
-      expect(groupsStored).toBe(true);
+      const result = await syncMessenger(popupPage);
+      expect(result.success, `sync failed: ${result.error ?? 'unknown error'}`).toBe(true);
+      expect(result.groups?.length).toBeGreaterThan(0);
     } finally {
+      await messengerPage?.close();
       await popupPage.close();
-      await messengerPage.close();
     }
   });
 
   test('verifies groups extracted and stored after sync', async () => {
-    const messengerPage = await openMessengerPage();
+    const popupPage = await openPopup();
+    let messengerPage: Page | undefined;
 
     try {
-      // Trigger sync directly via background script message
-      const syncResult = await messengerPage.evaluate(async extId => {
-        return new Promise<SyncGroupsResponse>(resolve => {
-          chrome.runtime.sendMessage(extId, { type: 'SYNC_MESSENGER_GROUPS' }, response => {
-            if (chrome.runtime.lastError) {
-              resolve({ success: false, error: chrome.runtime.lastError.message });
-            } else {
-              resolve(response ?? { success: false, error: 'No response' });
-            }
-          });
-        });
-      }, extensionId);
+      messengerPage = await openMessenger(popupPage);
+      const result = await syncMessenger(popupPage);
 
-      expect(syncResult.success).toBe(true);
-      expect(syncResult.groups).toBeDefined();
-      expect(Array.isArray(syncResult.groups)).toBe(true);
-
-      // Verify groups have expected structure
-      if (syncResult.groups && syncResult.groups.length > 0) {
-        const firstGroup = syncResult.groups[0];
-        expect(firstGroup).toHaveProperty('id');
-        expect(firstGroup).toHaveProperty('name');
-        expect(typeof firstGroup.id).toBe('string');
-        expect(typeof firstGroup.name).toBe('string');
+      expect(result.success, `sync failed: ${result.error ?? 'unknown error'}`).toBe(true);
+      expect(Array.isArray(result.groups)).toBe(true);
+      for (const group of result.groups ?? []) {
+        expect(group.id.length).toBeGreaterThan(0);
+        expect(group.name.length).toBeGreaterThan(0);
       }
     } finally {
-      await messengerPage.close();
+      await messengerPage?.close();
+      await popupPage.close();
     }
   });
 
   test('stores synced groups in IndexedDB', async () => {
-    const messengerPage = await openMessengerPage();
+    const popupPage = await openPopup();
+    let messengerPage: Page | undefined;
 
     try {
-      // First trigger a sync
-      await messengerPage.evaluate(async extId => {
-        return new Promise<void>(resolve => {
-          chrome.runtime.sendMessage(extId, { type: 'SYNC_MESSENGER_GROUPS' }, () => {
-            resolve();
-          });
-        });
-      }, extensionId);
+      messengerPage = await openMessenger(popupPage);
+      const result = await syncMessenger(popupPage);
+      expect(result.success, `sync failed: ${result.error ?? 'unknown error'}`).toBe(true);
 
-      // Wait a bit for storage write
-      await messengerPage.waitForTimeout(2000);
-
-      // Verify groups are stored in IndexedDB (namespace 'groups' with platform='messenger')
-      const groupsInStorage = await messengerPage.evaluate(async () => {
-        return new Promise<Array<{ platform?: string; [key: string]: unknown }>>(resolve => {
-          const request = indexedDB.open('fgp-storage');
-          request.onsuccess = () => {
-            const db = request.result;
-            const tx = db.transaction('keyval', 'readonly');
-            const store = tx.objectStore('keyval');
-            const getAllRequest = store.getAll();
-            getAllRequest.onsuccess = () => {
-              const all = getAllRequest.result as IndexedDBItem[];
-              // Keys are in format: fgp/groups/{id}
-              const groups = all
-                .filter(item => item.key?.startsWith('fgp/groups/'))
-                .map(g => g.value)
-                .filter(g => g?.platform === 'messenger');
-              resolve(groups);
-            };
-          };
-          request.onerror = () => resolve([]);
-        });
-      });
-
-      expect(Array.isArray(groupsInStorage)).toBe(true);
-      // Note: groups might be empty if not logged into Messenger, but storage structure should exist
+      // Read through the extension origin: a web page cannot see the extension's IndexedDB.
+      const stored = await storedMessengerGroups(popupPage);
+      expect(stored.length).toBeGreaterThan(0);
+      expect(stored.length).toBeGreaterThanOrEqual(result.groups?.length ?? 0);
     } finally {
-      await messengerPage.close();
+      await messengerPage?.close();
+      await popupPage.close();
     }
   });
 });

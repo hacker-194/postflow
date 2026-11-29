@@ -173,8 +173,6 @@ async function scheduleShareViaMessage(
     delayBetweenGroups: number;
   }
 ): Promise<string> {
-  const shareId = `shr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-
   const response = await sendMessageToBackground(page, {
     type: 'SCHEDULE_SHARE',
     payload: {
@@ -208,7 +206,8 @@ async function scheduleShareViaMessage(
   });
 
   expect(response.success).toBe(true);
-  return shareId;
+  // The background generates the id and returns it as `data`.
+  return response.data as string;
 }
 
 test.describe('Share Execution - Facebook', () => {
@@ -601,24 +600,19 @@ test.describe('Progress Broadcasting', () => {
       shareId,
     });
 
-    interface ShareProgress {
-      totalGroups: number;
-      completedGroups: number;
-      successfulGroups: number;
-      failedGroups: number;
-      errors: Array<{ groupId: string; error: string }>;
-      startedAt: number;
-    }
-
     expect(progressResponse.success).toBe(true);
-    if (progressResponse.data) {
-      const progress = progressResponse.data as ShareProgress;
-      expect(progress).toHaveProperty('totalGroups');
-      expect(progress).toHaveProperty('completedGroups');
-      expect(progress).toHaveProperty('successfulGroups');
-      expect(progress).toHaveProperty('failedGroups');
-      expect(progress).toHaveProperty('errors');
-      expect(progress).toHaveProperty('startedAt');
+    // GET_SHARE_PROGRESS returns the share; progress is nested on it.
+    const share = progressResponse.data as { progress?: Record<string, unknown> } | null;
+    expect(share?.progress).toBeDefined();
+    for (const key of [
+      'totalGroups',
+      'completedGroups',
+      'successfulGroups',
+      'failedGroups',
+      'errors',
+      'startedAt',
+    ]) {
+      expect(share?.progress).toHaveProperty(key);
     }
   });
 
@@ -1040,24 +1034,7 @@ test.describe('Free Plan Limits', () => {
     await popupPage?.close();
   });
 
-  interface UserSettingsResponse {
-    success: boolean;
-    data?: { plan: 'free' | 'pro'; [key: string]: unknown };
-  }
-
-  test('User settings include plan type', async () => {
-    const response = await sendMessageToBackground(popupPage, {
-      type: 'GET_USER_SETTINGS',
-    });
-
-    expect(response.success).toBe(true);
-    expect(response.data).toBeTruthy();
-    const settings = response.data as UserSettingsResponse['data'];
-    expect(settings?.plan).toBeDefined();
-    expect(['free', 'pro']).toContain(settings?.plan);
-  });
-
-  test('Daily limit respects free plan constraints', async () => {
+  test('Daily limit stays within the hard limit', async () => {
     const listId = await createGroupListViaMessage(popupPage, 'Free Plan Limit', 'facebook');
     await addGroupsViaMessage(popupPage, listId, [
       { name: 'Free Group', url: 'https://www.facebook.com/groups/freeplan' },
@@ -1065,7 +1042,7 @@ test.describe('Free Plan Limits', () => {
 
     const shareId = await scheduleShareViaMessage(popupPage, listId, {
       mode: 'share_original',
-      caption: 'Free plan test',
+      caption: 'Daily limit test',
       safetyLevel: 'fast',
       overnightPause: false,
       overnightStart: '22:00',

@@ -61,7 +61,8 @@ async function openOptions(): Promise<Page> {
 }
 
 async function clickTab(page: Page, tabName: string) {
-  await page.getByRole('button', { name: new RegExp(`^${tabName}$`, 'i') }).click();
+  // The options navigation is a tablist, not a row of buttons.
+  await page.getByRole('tab', { name: new RegExp(`^${tabName}$`, 'i') }).click();
 }
 
 async function waitForModal(page: Page, title: string) {
@@ -73,7 +74,13 @@ async function fillInput(page: Page, label: string, value: string) {
 }
 
 async function selectOption(page: Page, label: string, value: string) {
-  await page.getByLabel(label, { exact: true }).selectOption(value);
+  // The filter row reuses "Platform" in its options; prefer the open modal.
+  const modal = page.locator('.fgp-modal');
+  const target =
+    (await modal.count()) > 0
+      ? modal.getByLabel(label, { exact: true })
+      : page.getByLabel(label, { exact: true });
+  await target.selectOption(value);
 }
 
 async function fillInputByPlaceholder(page: Page, placeholder: string, value: string) {
@@ -89,7 +96,7 @@ test.describe('Options Page - Groups & Lists Tab', () => {
     const page = await openOptions();
     try {
       await expect(page.getByRole('heading', { name: 'Groups & Lists' })).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Groups & Lists', exact: true })).toHaveClass(
+      await expect(page.getByRole('tab', { name: 'Groups & Lists', exact: true })).toHaveClass(
         /active/
       );
     } finally {
@@ -100,8 +107,8 @@ test.describe('Options Page - Groups & Lists Tab', () => {
   test('shows platform filter and list filter dropdowns', async () => {
     const page = await openOptions();
     try {
-      await expect(page.getByLabel('All Platforms')).toBeVisible();
-      await expect(page.getByLabel('All Lists')).toBeVisible();
+      await expect(page.locator('#filter-platform')).toBeVisible();
+      await expect(page.locator('#filter-list')).toBeVisible();
     } finally {
       await page.close();
     }
@@ -155,7 +162,7 @@ test.describe('Options Page - Groups & Lists Tab', () => {
       await clickButton(page, 'New List');
       await waitForModal(page, 'New Group List');
       await expect(page.getByLabel('List Name *')).toBeVisible();
-      await expect(page.getByLabel('Color')).toBeVisible();
+      await expect(page.getByLabel('Color', { exact: true })).toBeVisible();
       await expect(page.getByLabel('Platform')).toBeVisible();
       await clickButton(page, 'Cancel');
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
@@ -170,11 +177,11 @@ test.describe('Options Page - Groups & Lists Tab', () => {
       await clickButton(page, 'New List');
       await waitForModal(page, 'New Group List');
       await fillInput(page, 'List Name *', 'My Test List');
-      await page.getByLabel('Color').fill('#ff0000');
+      await page.getByLabel('Color', { exact: true }).fill('#ff0000');
       await selectOption(page, 'Platform', 'facebook');
       await clickButton(page, 'Save');
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
-      await expect(page.getByText('My Test List')).toBeVisible();
+      await expect(page.getByText('My Test List').first()).toBeVisible();
       await expect(page.getByText('0 groups')).toBeVisible();
     } finally {
       await page.close();
@@ -194,7 +201,10 @@ test.describe('Options Page - Groups & Lists Tab', () => {
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       // Now edit it
-      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Edit (group|template|list)/ })
+        .first()
+        .click();
       await waitForModal(page, 'Edit Group');
       await fillInput(page, 'Name *', 'Group Edited');
       await clickButton(page, 'Save');
@@ -219,7 +229,10 @@ test.describe('Options Page - Groups & Lists Tab', () => {
 
       // Delete it
       page.on('dialog', dialog => dialog.accept());
-      await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Delete group/ })
+        .first()
+        .click();
       await expect(page.getByText('Group to Delete')).not.toBeVisible();
     } finally {
       await page.close();
@@ -233,14 +246,17 @@ test.describe('Options Page - Groups & Lists Tab', () => {
       await clickButton(page, 'New List');
       await waitForModal(page, 'New Group List');
       await fillInput(page, 'List Name *', 'List to Delete');
-      await page.getByLabel('Color').fill('#00ff00');
+      await page.getByLabel('Color', { exact: true }).fill('#00ff00');
       await selectOption(page, 'Platform', 'facebook');
       await clickButton(page, 'Save');
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       // Delete it
       page.on('dialog', dialog => dialog.accept());
-      await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Delete list/ })
+        .first()
+        .click();
       await expect(page.getByText('List to Delete')).not.toBeVisible();
     } finally {
       await page.close();
@@ -266,17 +282,17 @@ test.describe('Options Page - Groups & Lists Tab', () => {
       await clickButton(page, 'Save');
 
       // Filter by Facebook
-      await selectOption(page, 'All Platforms', 'facebook');
+      await page.locator('#filter-platform').selectOption('facebook');
       await expect(page.getByText('FB Group')).toBeVisible();
       await expect(page.getByText('WA Group')).not.toBeVisible();
 
       // Filter by WhatsApp
-      await selectOption(page, 'All Platforms', 'whatsapp');
+      await page.locator('#filter-platform').selectOption('whatsapp');
       await expect(page.getByText('WA Group')).toBeVisible();
       await expect(page.getByText('FB Group')).not.toBeVisible();
 
       // Show all
-      await selectOption(page, 'All Platforms', 'all');
+      await page.locator('#filter-platform').selectOption('all');
       await expect(page.getByText('FB Group')).toBeVisible();
       await expect(page.getByText('WA Group')).toBeVisible();
     } finally {
@@ -378,7 +394,10 @@ test.describe('Options Page - Templates Tab', () => {
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       // Edit it
-      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Edit (group|template|list)/ })
+        .first()
+        .click();
       await waitForModal(page, 'Edit Template');
       await fillInput(page, 'Template Name *', 'Template Edited');
       await fillInput(page, 'Caption', 'Edited caption with {spintax|updated}');
@@ -404,7 +423,10 @@ test.describe('Options Page - Templates Tab', () => {
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       page.on('dialog', dialog => dialog.accept());
-      await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Delete (group|template|list)/ })
+        .first()
+        .click();
       await expect(page.getByText('Template to Delete')).not.toBeVisible();
     } finally {
       await page.close();
@@ -562,7 +584,10 @@ test.describe('Options Page - Images Tab', () => {
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       // Edit it
-      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Edit (group|template|list)/ })
+        .first()
+        .click();
       await waitForModal(page, 'Edit Image Set');
       await fillInput(page, 'Image Set Name *', 'Image Set Edited');
       await fillInputByPlaceholder(
@@ -597,7 +622,10 @@ test.describe('Options Page - Images Tab', () => {
       await expect(page.locator('.fgp-modal')).not.toBeVisible();
 
       page.on('dialog', dialog => dialog.accept());
-      await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
+      await page
+        .getByRole('button', { name: /^Delete (group|template|list)/ })
+        .first()
+        .click();
       await expect(page.getByText('Image Set to Delete')).not.toBeVisible();
     } finally {
       await page.close();
