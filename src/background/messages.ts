@@ -44,7 +44,7 @@ import {
   generateSecureId,
 } from '../shared/security';
 import { scheduleShareJob, cancelShareJob, processScheduledShares } from './scheduler';
-import { recoverJobs } from './job-runner';
+import { DEFAULT_SHARE_SETTINGS } from '../shared/constants';
 
 const VALID_MESSAGE_TYPES: BackgroundMessageType[] = [
   'SCHEDULE_SHARE',
@@ -278,11 +278,12 @@ type ScheduleSharePayload = {
   postPreview: PostPreview;
   groupListId: string;
   groupIds?: string[];
-  settings: ShareSettings;
+  /** Partial: callers commonly send only what they changed. */
+  settings: Partial<ShareSettings>;
   scheduledAt: number;
 };
 
-async function handleScheduleShare(
+export async function handleScheduleShare(
   payload: ScheduleSharePayload,
   sendResponse: (response: MessageResponse) => void
 ): Promise<void> {
@@ -325,7 +326,7 @@ async function handleScheduleShare(
   }
 
   // Validate settings numeric bounds
-  const settings = sanitizeSettings(payload.settings);
+  const sanitizedSettings = sanitizeSettings(payload.settings);
   if (
     typeof payload.settings?.delayBetweenGroups === 'number' &&
     payload.settings.delayBetweenGroups < 5000
@@ -340,6 +341,12 @@ async function handleScheduleShare(
     sendResponse({ success: false, error: 'maxPostsPerDay must be between 1 and 500' });
     return;
   }
+
+  // Merge with defaults to ensure complete ShareSettings object
+  const settings: ShareSettings = {
+    ...DEFAULT_SHARE_SETTINGS,
+    ...sanitizedSettings,
+  };
 
   const shareId = generateSecureId('share');
   const now = Date.now();
@@ -497,20 +504,18 @@ function extractGroupsFromPage(): ExtractedGroup[] {
 
   const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/groups/"]'));
   for (const anchor of anchors) {
-    const href = anchor.getAttribute('href') || '';
-    const match = href
-      .split('?')[0]
-      .replace(/\/+$/, '')
-      .match(/\/groups\/([^/]+)$/);
-    if (!match) continue;
+    const href = anchor.getAttribute('href');
+    if (!href) continue;
+    const parts = href.split('?')[0]?.replace(/\/+$/, '');
+    if (!parts) continue;
+    const match = parts.match(/\/groups\/([^/]+)$/);
+    if (!match?.[1]) continue;
     const id = match[1];
     if (RESERVED.includes(id.toLowerCase()) || seenIds.has(id)) continue;
 
-    const firstText = anchor.querySelector('[dir="auto"]')?.textContent || anchor.textContent || '';
-    const name = firstText
-      .split(/Last active/i)[0]
-      .replace(/\s+/g, ' ')
-      .trim();
+    const autoEl = anchor.querySelector('[dir="auto"]');
+    const firstText = (autoEl?.textContent ?? anchor.textContent ?? '') as string;
+    const name = (firstText.split(/Last active/i)[0] ?? '').replace(/\s+/g, ' ').trim();
     if (name.length < 2 || seenNames.has(name.toLowerCase())) continue;
 
     seenIds.add(id);
@@ -814,12 +819,12 @@ function extractMessengerGroupsFromPage(): ExtractedGroup[] {
 
   const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/t/"]'));
   for (const anchor of anchors) {
-    const href = anchor.getAttribute('href') || '';
-    const match = href
-      .split('?')[0]
-      .replace(/\/+$/, '')
-      .match(/(?:messages\/)?t\/([^/]+)$/);
-    if (!match) continue;
+    const href = anchor.getAttribute('href');
+    if (!href) continue;
+    const parts = href.split('?')[0]?.replace(/\/+$/, '');
+    if (!parts) continue;
+    const match = parts.match(/(?:messages\/)?t\/([^/]+)$/);
+    if (!match?.[1]) continue;
     const threadId = match[1];
     const id = 'ms_' + threadId;
     if (seen.has(id)) continue;
@@ -857,6 +862,6 @@ function scrollMessengerThreadList(): void {
 }
 
 export async function initializeBackground(): Promise<void> {
-  await recoverJobs();
+  // processScheduledShares recovers orphaned jobs before running anything.
   await processScheduledShares();
 }
