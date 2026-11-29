@@ -78,7 +78,8 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
   // Auto-select first list on mount
   useEffect(() => {
     if (groupLists.length > 0 && !selectedListId) {
-      setSelectedListId(groupLists[0].id);
+      const firstList = groupLists[0];
+      if (firstList) setSelectedListId(firstList.id);
     }
   }, [groupLists, selectedListId]);
 
@@ -153,8 +154,8 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
     let scheduledAt: number | null = null;
     if (input.startsWith('in ')) {
       const match = input.match(/in (\d+) (minute|hour)s?/i);
-      if (match) {
-        const value = parseInt(match[1]);
+      if (match?.[1] && match?.[2]) {
+        const value = parseInt(match[1], 10);
         const unit = match[2].toLowerCase();
         scheduledAt = Date.now() + (unit === 'minute' ? value * 60 * 1000 : value * 60 * 60 * 1000);
       }

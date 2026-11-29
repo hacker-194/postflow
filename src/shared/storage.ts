@@ -18,6 +18,7 @@ import type {
   JobCheckpoint,
 } from './types';
 import { DEFAULT_USER_SETTINGS, DEFAULT_SHARE_SETTINGS } from './constants';
+import { localDateKey } from './date';
 
 const DB_NAME = 'fgp-storage';
 const DB_VERSION = 1;
@@ -224,7 +225,7 @@ export async function deleteJobCheckpoint(shareId: string): Promise<void> {
 }
 
 export async function getDailyPosts(): Promise<number> {
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDateKey();
   const storedDate = await get<string>('dailyPostsDate');
   if (storedDate !== today) {
     await set('dailyPosts', 0);
@@ -242,24 +243,9 @@ export async function incrementDailyPosts(count: number): Promise<number> {
 }
 
 export async function resetDailyPosts(): Promise<void> {
-  const today = new Date().toISOString().split('T')[0];
+  const today = localDateKey();
   await set('dailyPosts', 0);
   await set('dailyPostsDate', today);
-}
-
-export async function getFreeSharesUsed(): Promise<number> {
-  return (await get<number>('freeSharesUsed')) || 0;
-}
-
-export async function incrementFreeSharesUsed(count: number): Promise<number> {
-  const current = await getFreeSharesUsed();
-  const newValue = Math.min(current + count, 6);
-  await set('freeSharesUsed', newValue);
-  return newValue;
-}
-
-export async function resetFreeSharesDaily(): Promise<void> {
-  await set('freeSharesUsed', 0);
 }
 
 export async function exportAllData(): Promise<string> {
@@ -283,6 +269,8 @@ export async function importAllData(json: string): Promise<void> {
   }
 
   const data = parsed as Record<string, unknown>;
+  // Keys from old freemium builds (`plan`, `freeSharesUsed`, ...) are stored as-is;
+  // nothing reads them, so old backups keep importing cleanly.
   const entries = Object.entries(data).filter(([key]) => key.startsWith(`${PREFIX}/`));
   const db = await getDB();
   const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -310,8 +298,7 @@ export async function clearAllData(): Promise<void> {
   }
   await set('userSettings', DEFAULT_USER_SETTINGS);
   await set('dailyPosts', 0);
-  await set('dailyPostsDate', new Date().toISOString().split('T')[0]);
-  await set('freeSharesUsed', 0);
+  await set('dailyPostsDate', localDateKey());
 }
 
 export async function initializeDefaults(): Promise<void> {
@@ -323,11 +310,7 @@ export async function initializeDefaults(): Promise<void> {
   const dailyPosts = await get<number>('dailyPosts');
   if (dailyPosts === undefined) {
     await set('dailyPosts', 0);
-    await set('dailyPostsDate', new Date().toISOString().split('T')[0]);
-  }
-  const freeSharesUsed = await get<number>('freeSharesUsed');
-  if (freeSharesUsed === undefined) {
-    await set('freeSharesUsed', 0);
+    await set('dailyPostsDate', localDateKey());
   }
   logger.info('storage', 'Defaults initialized');
 }

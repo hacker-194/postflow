@@ -83,7 +83,7 @@ async function tryStrategy(
       let memberCount: number | undefined;
       const memberText = item.textContent || '';
       const memberMatch = memberText.match(/(\d[\d,]*)\s*(members?|people)/i);
-      if (memberMatch) {
+      if (memberMatch?.[1]) {
         memberCount = parseInt(memberMatch[1].replace(/,/g, ''), 10);
       }
 
@@ -152,7 +152,7 @@ export function extractGroupsFromPage(): RawGroup[] {
         let memberCount: number | undefined;
         const memberText = el.textContent || '';
         const memberMatch = memberText.match(/(\d[\d,]*)\s*(members?|people)/i);
-        if (memberMatch) {
+        if (memberMatch?.[1]) {
           memberCount = parseInt(memberMatch[1].replace(/,/g, ''), 10);
         }
         groups.push({ id, name, url, memberCount });

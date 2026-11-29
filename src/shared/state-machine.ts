@@ -60,9 +60,9 @@ export function transition(state: ShareJobState, event: StateEvent): ShareJobSta
   const fromStatus = state.status;
 
   // Check wildcard first
-  if (WILDCARD_TRANSITIONS[event.type]) {
-    const toStatus = WILDCARD_TRANSITIONS[event.type];
-    return createState(toStatus, state, event);
+  const wildcardTo = WILDCARD_TRANSITIONS[event.type as keyof typeof WILDCARD_TRANSITIONS];
+  if (wildcardTo) {
+    return createState(wildcardTo, state, event);
   }
 
   // Check specific transitions

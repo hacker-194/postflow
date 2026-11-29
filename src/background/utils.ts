@@ -7,9 +7,9 @@ import type { ShareSettings } from '../shared/types';
 import { SAFETY_LEVEL_DELAYS } from '../shared/constants';
 
 export function calculateDelay(settings: ShareSettings): number {
-  const baseDelay = settings.delayBetweenGroups || 60000;
-  const safetyLevel = settings.safetyLevel || 'safe';
-  const range = SAFETY_LEVEL_DELAYS[safetyLevel] || SAFETY_LEVEL_DELAYS.safe;
+  const baseDelay = settings.delayBetweenGroups ?? 60000;
+  const safetyLevel = settings.safetyLevel ?? 'safe';
+  const range = SAFETY_LEVEL_DELAYS[safetyLevel] ?? SAFETY_LEVEL_DELAYS.safe;
   const jitter = Math.random() * (range.max - range.min) + range.min;
   return baseDelay + jitter;
 }
@@ -17,16 +17,13 @@ export function calculateDelay(settings: ShareSettings): number {
 export function isOvernightPause(settings: ShareSettings): boolean {
   if (!settings.overnightPause || !settings.overnightStart || !settings.overnightEnd) return false;
 
+  const startMinutes = parseTimeStr(settings.overnightStart);
+  const endMinutes = parseTimeStr(settings.overnightEnd);
+  if (startMinutes === null || endMinutes === null) return false;
+  if (startMinutes === endMinutes) return false;
+
   const now = new Date();
   const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-  const parseTime = (timeStr: string): number => {
-    const [h, m] = timeStr.split(':').map(Number);
-    return h * 60 + m;
-  };
-
-  const startMinutes = parseTime(settings.overnightStart);
-  const endMinutes = parseTime(settings.overnightEnd);
 
   if (startMinutes < endMinutes) {
     return currentMinutes >= startMinutes && currentMinutes < endMinutes;
@@ -35,16 +32,26 @@ export function isOvernightPause(settings: ShareSettings): boolean {
   }
 }
 
-export async function waitForOvernightPauseEnd(settings: ShareSettings): Promise<void> {
-  if (!settings.overnightEnd) return;
+export function getOvernightPauseEndTime(settings: ShareSettings): Date | null {
+  if (!settings.overnightPause || !settings.overnightEnd) return null;
 
-  const [hours, minutes] = settings.overnightEnd.split(':').map(Number);
+  const endMinutes = parseTimeStr(settings.overnightEnd);
+  if (endMinutes === null) return null;
+
+  const now = new Date();
   const endTime = new Date();
-  endTime.setHours(hours, minutes, 0, 0);
+  endTime.setHours(Math.floor(endMinutes / 60), endMinutes % 60, 0, 0);
 
-  if (endTime <= new Date()) {
+  if (endTime <= now) {
     endTime.setDate(endTime.getDate() + 1);
   }
+
+  return endTime;
+}
+
+export async function waitForOvernightPauseEnd(settings: ShareSettings): Promise<void> {
+  const endTime = getOvernightPauseEndTime(settings);
+  if (!endTime) return;
 
   const waitMs = endTime.getTime() - Date.now();
   if (waitMs > 0) {
@@ -57,12 +64,9 @@ export function sleep(ms: number): Promise<void> {
 }
 
 export function parseTimeStr(timeStr: string): number | null {
-  const parts = timeStr.split(':');
-  if (parts.length !== 2) return null;
-  const h = parseInt(parts[0]!, 10);
-  const m = parseInt(parts[1]!, 10);
-  if (isNaN(h) || isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return null;
-  return h * 60 + m;
+  const match = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(timeStr);
+  if (!match?.[1] || !match[2]) return null;
+  return parseInt(match[1], 10) * 60 + parseInt(match[2], 10);
 }
 
 export function generateShareId(): string {

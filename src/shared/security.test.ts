@@ -97,7 +97,7 @@ describe('Security', () => {
     it('clamps groupIds length', () => {
       const manyIds = Array.from({ length: 600 }, (_, i) => 'g' + i);
       const list = sanitizeGroupList({ name: 'Test', groupIds: manyIds, color: '#1877f2' });
-      expect(list.groupIds.length).toBe(500);
+      expect(list.groupIds?.length).toBe(500);
     });
     it('validates color format', () => {
       const list = sanitizeGroupList({ name: 'Test', groupIds: ['g1'], color: 'invalid' });

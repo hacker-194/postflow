@@ -1,4 +1,4 @@
-import type { ShareSettings, GroupList, Template, ImageSet } from './types';
+import type { ShareSettings, GroupList, Template, ImageSet, UserSettings } from './types';
 
 export function sanitizeHtml(input: string): string {
   const div = document.createElement('div');
@@ -241,9 +241,7 @@ export function sanitizeUserSettings(input: unknown): Partial<UserSettings> {
   if (typeof obj.analyticsOptIn === 'boolean') {
     sanitized.analyticsOptIn = obj.analyticsOptIn;
   }
-  if (obj.plan && ['free', 'pro'].includes(obj.plan as string)) {
-    sanitized.plan = obj.plan as UserSettings['plan'];
-  }
+  // Legacy backups may still carry `plan` / `freeSharesUsed`; they are ignored.
   return sanitized;
 }
 

@@ -34,14 +34,12 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   soundNotifications: true,
   desktopNotifications: true,
   analyticsOptIn: false,
-  plan: 'free',
 };
 
 export const STORAGE_PREFIX = 'fgp';
 export const ALARM_NAME = 'fgp-scheduler';
 export const ALARM_PERIOD_MINUTES = 1;
 
-export const FREE_PLAN_MONTHLY_LIMIT = 6;
 export const MAX_DAILY_POSTS_HARD_LIMIT = 500;
 
 export const SELECTOR_VERSION = '2025-01-15';

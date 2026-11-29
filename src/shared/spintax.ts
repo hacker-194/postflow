@@ -94,8 +94,9 @@ function parseSpinOptions(text: string): SpintaxOption[] {
 function parseOption(text: string): SpintaxOption {
   // Check for weight suffix: {option:weight}
   const weightMatch = text.match(/^(.+):(\d+(\.\d+)?)$/);
-  if (weightMatch) {
-    const [, optionText, weightStr] = weightMatch;
+  if (weightMatch && weightMatch[1] && weightMatch[2]) {
+    const optionText = weightMatch[1];
+    const weightStr = weightMatch[2];
     return {
       weight: parseFloat(weightStr),
       nodes: parseSpintax(optionText),

@@ -1,11 +1,8 @@
 import '@testing-library/jest-dom';
 import { vi } from 'vitest';
-import { indexedDB } from 'fake-indexeddb';
-import { IDBFactory } from 'fake-indexeddb/lib/FDBFactory';
-
-// Mock IndexedDB
-global.indexedDB = indexedDB as unknown as IDBFactory;
-global.IDBKeyRange = indexedDB.IDBKeyRange;
+// Installs indexedDB plus the IDB* globals `idb` checks with `instanceof`
+// (`indexedDB.IDBKeyRange` is undefined on fake-indexeddb).
+import 'fake-indexeddb/auto';
 
 type MockEvent = {
   addListener: ReturnType<typeof vi.fn>;
@@ -172,7 +169,7 @@ global.chrome = {
     isEnabled: vi.fn(),
     openPopup: vi.fn(),
   },
-};
+} as unknown as typeof chrome;
 
 global.HTMLElement.prototype.scrollIntoView = vi.fn();
 global.HTMLElement.prototype.focus = vi.fn();

@@ -620,7 +620,7 @@ async function handleShare(
   settings: ShareSettings
 ): Promise<void> {
   try {
-    const result = await chrome.runtime.sendMessage({
+    const payload = {
       type: 'SCHEDULE_SHARE',
       payload: {
         postUrl: preview.url,
@@ -630,7 +630,9 @@ async function handleShare(
         settings,
         scheduledAt: Date.now(),
       },
-    });
+    };
+    console.log('[FGP] Sending SCHEDULE_SHARE', payload);
+    const result = await chrome.runtime.sendMessage(payload);
 
     if (result.success) {
       showToast(`Sharing started to ${groups.length} groups...`);
@@ -653,7 +655,7 @@ async function handleSchedule(
   scheduledAt: number
 ): Promise<void> {
   try {
-    const result = await chrome.runtime.sendMessage({
+    const payload = {
       type: 'SCHEDULE_SHARE',
       payload: {
         postUrl: preview.url,
@@ -663,7 +665,9 @@ async function handleSchedule(
         settings,
         scheduledAt,
       },
-    });
+    };
+    console.log('[FGP] Sending SCHEDULE_SHARE', payload);
+    const result = await chrome.runtime.sendMessage(payload);
 
     if (result.success) {
       showToast(`Scheduled for ${new Date(scheduledAt).toLocaleString()}`);

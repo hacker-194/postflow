@@ -401,12 +401,43 @@ async function getShareSheet(page: Page) {
 }
 
 /**
+ * Expects an element in Shadow DOM to be visible.
+ */
+async function expectInShadowDom(page: Page, selector: string, options?: { timeout?: number }) {
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: options?.timeout || 10000 });
+  await host.evaluate((el, sel) => {
+    const element = el.shadowRoot?.querySelector(sel);
+    if (!element) throw new Error(`Element not found in Shadow DOM: ${sel}`);
+    return element;
+  }, selector);
+}
+
+/**
+ * Gets text content of an element in Shadow DOM.
+ */
+async function getTextInShadowDom(page: Page, selector: string) {
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: 10000 });
+  return host.evaluate((el, sel) => {
+    const element = el.shadowRoot?.querySelector(sel);
+    return element?.textContent || '';
+  }, selector);
+}
+
+/**
  * Closes the share sheet via the close button or overlay click.
  */
 async function closeShareSheet(page: Page) {
-  const closeBtn = page.locator('.fgp-close-btn');
-  if (await closeBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await closeBtn.click();
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: 5000 });
+
+  // Try close button first
+  const closeBtn = host.evaluate(el => el.shadowRoot?.querySelector('.fgp-close-btn'));
+  if (await closeBtn) {
+    await host.evaluate(el => {
+      el.shadowRoot?.querySelector('.fgp-close-btn')?.click();
+    });
   } else {
     // Click overlay to close
     await page.locator('.fgp-overlay').click({ position: { x: 10, y: 10 } });
@@ -595,11 +626,12 @@ test.describe('Content Script - Share Sheet Opening', () => {
     const shareSheet = await getShareSheet(page);
     await expect(shareSheet).toBeVisible();
 
-    // Verify share sheet structure
-    await expect(page.locator('.fgp-overlay')).toBeVisible();
-    await expect(page.locator('.fgp-sheet')).toBeVisible();
-    await expect(page.locator('.fgp-header h2')).toContainText('Share to Groups');
-    await expect(page.locator('.fgp-close-btn')).toBeVisible();
+    // Verify share sheet structure via Shadow DOM
+    await expectInShadowDom(page, '.fgp-overlay');
+    await expectInShadowDom(page, '.fgp-sheet');
+    const headerText = await getTextInShadowDom(page, '.fgp-header h2');
+    expect(headerText).toContain('Share to Groups');
+    await expectInShadowDom(page, '.fgp-close-btn');
   });
 
   test('share sheet shows post preview with author, text, and images', async () => {
@@ -608,13 +640,17 @@ test.describe('Content Script - Share Sheet Opening', () => {
 
     await getShareSheet(page);
 
-    // Check preview section
-    await expect(page.locator('.fgp-preview')).toBeVisible();
-    await expect(page.locator('.fgp-preview-author')).toContainText('Test User');
-    await expect(page.locator('.fgp-preview-text')).toContainText('This is a test post');
+    // Check preview section via Shadow DOM
+    await expectInShadowDom(page, '.fgp-preview');
+    const authorText = await getTextInShadowDom(page, '.fgp-preview-author');
+    expect(authorText).toContain('Test User');
+    const previewText = await getTextInShadowDom(page, '.fgp-preview-text');
+    expect(previewText).toContain('This is a test post');
 
     // Debug: check what images are in the preview
-    const previewImages = await page.locator('.fgp-preview-images').count();
+    const previewImages = await page
+      .locator('#fgp-share-sheet-host')
+      .evaluate(el => el.shadowRoot?.querySelectorAll('.fgp-preview-image').length || 0);
     console.log('[TEST] Preview images count:', previewImages);
     const allImages = await page.locator('img').all();
     for (const img of allImages) {
@@ -622,7 +658,11 @@ test.describe('Content Script - Share Sheet Opening', () => {
       console.log('[TEST] Image src:', src);
     }
 
-    await expect(page.locator('.fgp-preview-image')).toBeVisible();
+    // Check for preview image in Shadow DOM
+    const imageExists = await page
+      .locator('#fgp-share-sheet-host')
+      .evaluate(el => !!el.shadowRoot?.querySelector('.fgp-preview-image'));
+    expect(imageExists).toBe(true);
   });
 
   test('share sheet shows video/reel indicator for video posts', async () => {
