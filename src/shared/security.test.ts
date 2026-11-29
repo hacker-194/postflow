@@ -77,6 +77,12 @@ describe('Security', () => {
     it('removes invalid safetyLevel', () => {
       expect(sanitizeSettings({ safetyLevel: 'invalid' }).safetyLevel).toBeUndefined();
     });
+    it('keeps valid imageSetIds and drops invalid ones', () => {
+      const result = sanitizeSettings({
+        imageSetIds: ['images_one', 'not-an-image-set', 42],
+      });
+      expect(result.imageSetIds).toEqual(['images_one']);
+    });
   });
 
   describe('sanitizeGroupList', () => {

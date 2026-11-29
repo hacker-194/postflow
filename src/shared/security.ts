@@ -183,6 +183,11 @@ export function sanitizeSettings(input: unknown): Partial<ShareSettings> {
   if (typeof obj.useSpintax === 'boolean') {
     sanitized.useSpintax = obj.useSpintax;
   }
+  if (Array.isArray(obj.imageSetIds)) {
+    sanitized.imageSetIds = obj.imageSetIds
+      .filter((id): id is string => typeof id === 'string' && validateImageSetId(id))
+      .slice(0, 50);
+  }
   if (typeof obj.delayBetweenGroups === 'number') {
     sanitized.delayBetweenGroups = Math.max(5000, Math.min(obj.delayBetweenGroups, 3600000));
   }
