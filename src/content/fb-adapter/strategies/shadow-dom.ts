@@ -34,6 +34,7 @@ function queryAllInShadowRoots(roots: ShadowRoot[], selector: string): Element[]
 }
 
 function isVisible(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   const style = getComputedStyle(el);
   return (
     style.display !== 'none' &&
@@ -44,10 +45,17 @@ function isVisible(el: Element): boolean {
   );
 }
 
+/**
+ * Element-returning strategies pass only `accept`; data-extracting strategies must
+ * also pass `extract` (and usually `validateResult`), otherwise the matched Element
+ * leaks out where a string/object list is expected.
+ */
 function createShadowAwareSelector<T>(
   name: string,
   selectors: string[],
-  validator: (el: Element) => boolean
+  accept: (el: Element) => boolean,
+  extract: (el: Element) => T = el => el as unknown as T,
+  validateResult: (result: T) => boolean = result => accept(result as unknown as Element)
 ): SelectorStrategy<T> {
   return {
     name,
@@ -55,7 +63,7 @@ function createShadowAwareSelector<T>(
       // First try regular DOM
       for (const sel of selectors) {
         const el = root.querySelector(sel);
-        if (el && validator(el)) return el as T;
+        if (el && accept(el)) return extract(el);
       }
 
       // Then try shadow DOM
@@ -63,13 +71,47 @@ function createShadowAwareSelector<T>(
       for (const sel of selectors) {
         const els = queryAllInShadowRoots(shadowRoots, sel);
         for (const el of els) {
-          if (validator(el)) return el as T;
+          if (accept(el)) return extract(el);
         }
       }
 
       return null;
     },
-    validate: el => validator(el as Element),
+    validate: validateResult,
+  };
+}
+
+/** Returns a non-empty array produced by `extract`, or null. */
+function createShadowAwareListSelector<T>(
+  name: string,
+  selectors: string[],
+  extract: (els: Element[]) => T[]
+): SelectorStrategy<T[]> {
+  return {
+    name,
+    select: (root: Document | Element) => {
+      // First try regular DOM
+      for (const sel of selectors) {
+        const els = Array.from(root.querySelectorAll(sel));
+        if (els.length > 0) {
+          const values = extract(els);
+          if (values.length > 0) return values;
+        }
+      }
+
+      // Then try shadow DOM
+      const shadowRoots = getAllShadowRoots(root);
+      for (const sel of selectors) {
+        const els = queryAllInShadowRoots(shadowRoots, sel);
+        if (els.length > 0) {
+          const values = extract(els);
+          if (values.length > 0) return values;
+        }
+      }
+
+      return null;
+    },
+    validate: values => values.length > 0,
   };
 }
 
@@ -159,7 +201,7 @@ export const createFirstCommentInputStrategy = () =>
   );
 
 export const createGroupFeedItemStrategy = () =>
-  createShadowAwareSelector<Element[]>(
+  createShadowAwareListSelector<Element>(
     'shadow-dom-group-feed-item',
     [
       '[role="listitem"]',
@@ -167,7 +209,7 @@ export const createGroupFeedItemStrategy = () =>
       '[data-pagelet="GroupsYouManageFeedUnit"] [role="listitem"]',
       'div[role="article"]',
     ],
-    els => Array.isArray(els) && els.length > 0
+    els => els
   );
 
 export const createGroupNameStrategy = () =>
@@ -175,16 +217,20 @@ export const createGroupNameStrategy = () =>
     'shadow-dom-group-name',
     ['[role="heading"]', 'strong', '[data-testid="group-name"]', '[dir="auto"]', 'h3', 'h4'],
     el => {
-      const text = (el as Element).textContent?.trim() || '';
+      const text = el.textContent?.trim() || '';
       return text.length > 1 && text.length < 100;
-    }
+    },
+    el => el.textContent?.trim() || '',
+    name => name.length > 1
   );
 
 export const createGroupLinkStrategy = () =>
   createShadowAwareSelector<string>(
     'shadow-dom-group-link',
     ['a[href*="/groups/"]', 'a[href*="facebook.com/groups/"]'],
-    el => (el as HTMLAnchorElement).href?.includes('/groups/') ?? false
+    el => (el as HTMLAnchorElement).href?.includes('/groups/') ?? false,
+    el => (el as HTMLAnchorElement).href,
+    url => url.includes('/groups/')
   );
 
 export const createPostAuthorStrategy = () =>
@@ -196,7 +242,14 @@ export const createPostAuthorStrategy = () =>
       const name =
         anchor.textContent?.trim() || anchor.querySelector('strong')?.textContent?.trim() || '';
       return name.length > 0 && anchor.href.length > 0;
-    }
+    },
+    el => {
+      const anchor = el as HTMLAnchorElement;
+      const name =
+        anchor.textContent?.trim() || anchor.querySelector('strong')?.textContent?.trim() || '';
+      return { name, url: anchor.href };
+    },
+    author => author.name.length > 0 && author.url.length > 0
   );
 
 export const createPostTextStrategy = () =>
@@ -208,26 +261,26 @@ export const createPostTextStrategy = () =>
       '.x1iorvi4',
       '[data-testid="post-message"]',
     ],
-    el => (el as Element).textContent?.trim().length > 0
+    el => (el.textContent?.trim().length ?? 0) > 0,
+    el => el.textContent?.trim() || '',
+    text => text.length > 0
   );
 
 export const createPostImagesStrategy = () =>
-  createShadowAwareSelector<string[]>(
+  createShadowAwareListSelector<string>(
     'shadow-dom-post-images',
     ['img[src*="scontent"]', 'img[src*="fbcdn"]'],
-    els => {
-      const urls = (els as Element[])
+    els =>
+      els
         .map(e => (e as HTMLImageElement).src)
-        .filter(
-          src => src && !src.includes('profile') && !src.includes('emoji') && src.length > 50
-        );
-      return urls.length > 0;
-    }
+        .filter(src => src && !src.includes('profile') && !src.includes('emoji') && src.length > 50)
   );
 
 export const createPostUrlStrategy = () =>
   createShadowAwareSelector<string>(
     'shadow-dom-post-url',
     ['a[href*="/posts/"]', 'a[href*="/videos/"]', 'a[href*="/reel/"]'],
-    el => (el as HTMLAnchorElement).href?.includes('facebook.com') ?? false
+    el => (el as HTMLAnchorElement).href?.includes('facebook.com') ?? false,
+    el => (el as HTMLAnchorElement).href,
+    url => url.includes('facebook.com')
   );
