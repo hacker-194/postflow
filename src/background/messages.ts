@@ -405,6 +405,8 @@ async function handleGetShareProgress(
 
 type ExtractedGroup = { id: string; name: string; url?: string; memberCount?: number };
 
+const NO_TAB_ERROR = 'no matching tab is open';
+
 /**
  * Run the extractor in every open tab for a platform, scrolling the (virtualised)
  * list between passes, and keep the richest result. Picking a single tab by index was
@@ -421,7 +423,7 @@ async function collectPagedFromTabs<T extends { id: string }>(
   let items: T[] = [];
   const errors: string[] = [];
 
-  if (tabs.length === 0) errors.push('no matching tab is open');
+  if (tabs.length === 0) errors.push(NO_TAB_ERROR);
 
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
@@ -703,10 +705,12 @@ async function handleSyncWhatsAppGroups(
   const groups = chats.some(chat => chat.isGroup) ? chats.filter(chat => chat.isGroup) : chats;
 
   if (groups.length === 0) {
-    sendResponse({
-      success: false,
-      error: `No WhatsApp groups found. Open web.whatsapp.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`,
-    });
+    // Distinguish "no tab" from "tab open but nothing extracted": the two need
+    // different actions from the user.
+    const error = errors.includes(NO_TAB_ERROR)
+      ? 'No WhatsApp Web tab open. Open web.whatsapp.com while logged in and try again.'
+      : `No WhatsApp groups found. Open web.whatsapp.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`;
+    sendResponse({ success: false, error });
     return;
   }
   await saveGroups(groups, 'whatsapp');
@@ -723,10 +727,10 @@ async function handleSyncMessengerGroups(
     scrollMessengerThreadList
   );
   if (groups.length === 0) {
-    sendResponse({
-      success: false,
-      error: `No Messenger groups found. Open messenger.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`,
-    });
+    const error = errors.includes(NO_TAB_ERROR)
+      ? 'No Messenger tab open. Open messenger.com while logged in and try again.'
+      : `No Messenger groups found. Open messenger.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`;
+    sendResponse({ success: false, error });
     return;
   }
   await saveGroups(groups, 'messenger');

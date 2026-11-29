@@ -44,7 +44,7 @@ test.beforeAll(async () => {
     );
   }
 
-  persistentContext = await chromium.launchPersistentContext('', {
+  persistentContext = await chromium.launchPersistentContext(process.env.FGP_E2E_PROFILE ?? '', {
     channel: 'chromium',
     headless: false,
     args: [

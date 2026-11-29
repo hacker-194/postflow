@@ -38,3 +38,6 @@ wa-open.out
 playwright-report/
 test-results/
 .claude-flow/
+
+# Persistent E2E profile (manual WhatsApp/Facebook login)
+.e2e-profile/

@@ -1,7 +1,7 @@
 {
   "name": "free-group-poster",
   "version": "1.0.0",
-  "description": "Free Group Poster — Free, open-source Chrome extension for sharing posts to multiple Facebook groups. Advanced scheduling, Spintax, image rotation, templates. Zero tracking, fully local.",
+  "description": "Free Group Poster \u2014 Free, open-source Chrome extension for sharing posts to multiple Facebook groups. Advanced scheduling, Spintax, image rotation, templates. Zero tracking, fully local.",
   "type": "module",
   "scripts": {
     "dev": "vite build --mode development --watch",
@@ -20,7 +20,8 @@
     "version:patch": "npm version patch",
     "version:minor": "npm version minor",
     "version:major": "npm version major",
-    "release:dry": "npm pack --dry-run"
+    "release:dry": "npm pack --dry-run",
+    "e2e:login": "node e2e/open-login.mjs"
   },
   "keywords": [
     "chrome-extension",

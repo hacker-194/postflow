@@ -116,7 +116,21 @@ npm run test         # Unit tests (Vitest)
 npm run test:watch   # Watch mode
 npm run test:coverage # Coverage report
 npm run test:e2e     # E2E tests (Playwright)
+npm run e2e:login    # Open Chromium with the built extension to log in manually
 ```
+
+### E2E tests with a real session
+
+Group sync tests need a logged-in browser. Use a persistent profile once:
+
+```bash
+npm run build
+npm run e2e:login    # scan WhatsApp's QR and log into Facebook, then close the window
+FGP_E2E_PROFILE="$PWD/.e2e-profile" npx playwright test
+```
+
+Without `FGP_E2E_PROFILE` each spec launches a throwaway profile, so site tests that
+need a session are skipped with a reason (they detect the WhatsApp QR screen).
 
 ## Project Structure
 

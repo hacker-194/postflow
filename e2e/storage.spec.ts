@@ -20,7 +20,7 @@ test.beforeAll(async () => {
     );
   }
 
-  persistentContext = await chromium.launchPersistentContext('', {
+  persistentContext = await chromium.launchPersistentContext(process.env.FGP_E2E_PROFILE ?? '', {
     channel: 'chromium',
     headless: false,
     args: [
@@ -59,11 +59,18 @@ async function openPopup(): Promise<Page> {
   return page;
 }
 
-async function sendMessage(page: Page, type: string, payload?: unknown): Promise<unknown> {
+// The background handlers read fields at the top level of the message
+// (`{ type: 'SAVE_GROUP', group }`), exactly like the popup/options callers, so
+// payloads are spread instead of nested under a `payload` key.
+async function sendMessage(
+  page: Page,
+  type: string,
+  payload?: Record<string, unknown>
+): Promise<unknown> {
   return page.evaluate(
     async ({ type, payload }) => {
       return new Promise(resolve => {
-        chrome.runtime.sendMessage({ type, payload }, response => {
+        chrome.runtime.sendMessage({ type, ...payload }, response => {
           resolve(response);
         });
       });
@@ -118,7 +125,7 @@ test.describe('Storage Operations and Data Integrity', () => {
     const page = await openPopup();
     try {
       const groupList = {
-        id: 'test-list-1',
+        id: 'list_test-1',
         name: 'Test List',
         groupIds: ['test-group-1'],
         color: '#1877f2',
@@ -134,7 +141,7 @@ test.describe('Storage Operations and Data Integrity', () => {
       expect(getListsResponse.success).toBe(true);
       expect(Array.isArray(getListsResponse.data)).toBe(true);
 
-      const savedList = getListsResponse.data.find((l: { id: string }) => l.id === 'test-list-1');
+      const savedList = getListsResponse.data.find((l: { id: string }) => l.id === 'list_test-1');
       expect(savedList).toBeDefined();
       expect(savedList.name).toBe('Test List');
       expect(savedList.color).toBe('#1877f2');
@@ -148,7 +155,7 @@ test.describe('Storage Operations and Data Integrity', () => {
     const page = await openPopup();
     try {
       const template = {
-        id: 'test-template-1',
+        id: 'template_test-1',
         name: 'Test Template',
         caption: 'Test caption with {spintax|variations}',
         firstComment: 'First comment',
@@ -175,7 +182,7 @@ test.describe('Storage Operations and Data Integrity', () => {
       expect(Array.isArray(getTemplatesResponse.data)).toBe(true);
 
       const savedTemplate = getTemplatesResponse.data.find(
-        (t: { id: string }) => t.id === 'test-template-1'
+        (t: { id: string }) => t.id === 'template_test-1'
       );
       expect(savedTemplate).toBeDefined();
       expect(savedTemplate.name).toBe('Test Template');
@@ -189,7 +196,7 @@ test.describe('Storage Operations and Data Integrity', () => {
     const page = await openPopup();
     try {
       const imageSet = {
-        id: 'test-imageset-1',
+        id: 'images_test-1',
         name: 'Test Image Set',
         imageUrls: ['https://example.com/image1.jpg', 'https://example.com/image2.jpg'],
         createdAt: Date.now(),
@@ -203,7 +210,7 @@ test.describe('Storage Operations and Data Integrity', () => {
       expect(Array.isArray(getImageSetsResponse.data)).toBe(true);
 
       const savedImageSet = getImageSetsResponse.data.find(
-        (i: { id: string }) => i.id === 'test-imageset-1'
+        (i: { id: string }) => i.id === 'images_test-1'
       );
       expect(savedImageSet).toBeDefined();
       expect(savedImageSet.name).toBe('Test Image Set');
@@ -229,12 +236,13 @@ test.describe('Storage Operations and Data Integrity', () => {
           isVideo: false,
           postedAt: Date.now(),
         },
-        groupListId: 'test-list-1',
+        groupListId: 'list_test-1',
         settings: {
           mode: 'share_original' as const,
           caption: 'Test caption',
           useSpintax: false,
-          delayBetweenGroups: 30,
+          // SCHEDULE_SHARE rejects anything below 5000ms.
+          delayBetweenGroups: 60000,
           safetyLevel: 'balanced' as const,
           overnightPause: false,
           overnightStart: '22:00',
@@ -246,23 +254,27 @@ test.describe('Storage Operations and Data Integrity', () => {
         status: 'pending' as const,
       };
 
-      // Use SCHEDULE_SHARE which handles setting up the share
+      // SCHEDULE_SHARE is the one handler that reads a nested `payload`
+      // (the content script sends `{ type, payload: {...} }`); the response carries
+      // the generated share id in `data`.
       const scheduleResponse = await sendMessage(page, 'SCHEDULE_SHARE', {
-        postUrl: scheduledShare.postUrl,
-        postPreview: scheduledShare.postPreview,
-        groupListId: scheduledShare.groupListId,
-        settings: scheduledShare.settings,
-        scheduledAt: scheduledShare.scheduledAt,
+        payload: {
+          postUrl: scheduledShare.postUrl,
+          postPreview: scheduledShare.postPreview,
+          groupListId: scheduledShare.groupListId,
+          settings: scheduledShare.settings,
+          scheduledAt: scheduledShare.scheduledAt,
+        },
       });
       expect(scheduleResponse.success).toBe(true);
-      expect(scheduleResponse.shareId).toBeDefined();
+      expect(scheduleResponse.data).toBeDefined();
 
       const getScheduledResponse = await sendMessage(page, 'GET_ALL_SCHEDULED');
       expect(getScheduledResponse.success).toBe(true);
       expect(Array.isArray(getScheduledResponse.data)).toBe(true);
 
       const savedShare = getScheduledResponse.data.find(
-        (s: { id: string }) => s.id === scheduleResponse.shareId
+        (s: { id: string }) => s.id === scheduleResponse.data
       );
       expect(savedShare).toBeDefined();
       expect(savedShare.status).toBe('pending');
@@ -323,7 +335,7 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       await sendMessage(page, 'SAVE_GROUP_LIST', {
         list: {
-          id: 'export-test-list',
+          id: 'list_export-test',
           name: 'Export Test List',
           groupIds: ['export-test-group'],
           color: '#42b72a',
@@ -377,8 +389,8 @@ test.describe('Storage Operations and Data Integrity', () => {
           category: 'Imported',
           addedAt: Date.now(),
         },
-        'fgp/groupLists/test-import-list': {
-          id: 'test-import-list',
+        'fgp/groupLists/list_test-import': {
+          id: 'list_test-import',
           name: 'Imported List',
           groupIds: ['test-import-group'],
           color: '#e63946',
@@ -416,7 +428,7 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       const getListsResponse = await sendMessage(page, 'GET_GROUP_LISTS');
       const importedList = getListsResponse.data.find(
-        (l: { id: string }) => l.id === 'test-import-list'
+        (l: { id: string }) => l.id === 'list_test-import'
       );
       expect(importedList).toBeDefined();
       expect(importedList.name).toBe('Imported List');
@@ -467,7 +479,7 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       await sendMessage(page, 'SAVE_GROUP_LIST', {
         list: {
-          id: 'clear-test-list',
+          id: 'list_clear-test',
           name: 'Clear Test List',
           groupIds: ['clear-test-group'],
           color: '#1877f2',
@@ -497,7 +509,7 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       getListsResponse = await sendMessage(page, 'GET_GROUP_LISTS');
       const remainingLists = getListsResponse.data.filter(
-        (l: { id: string }) => l.id === 'clear-test-list'
+        (l: { id: string }) => l.id === 'list_clear-test'
       );
       expect(remainingLists).toHaveLength(0);
 
@@ -579,7 +591,7 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       // Create a group list referencing the group
       const groupList = {
-        id: 'integrity-list-1',
+        id: 'list_integrity-1',
         name: 'Integrity List',
         groupIds: ['integrity-group-1'],
         color: '#f77f00',
@@ -594,7 +606,7 @@ test.describe('Storage Operations and Data Integrity', () => {
       const getGroupsForListResponse = await page.evaluate(async () => {
         return new Promise(resolve => {
           chrome.runtime.sendMessage(
-            { type: 'GET_GROUPS_FOR_LIST', listId: 'integrity-list-1' },
+            { type: 'GET_GROUPS_FOR_LIST', listId: 'list_integrity-1' },
             resolve
           );
         });
@@ -615,7 +627,7 @@ test.describe('Storage Operations and Data Integrity', () => {
     try {
       // Create an image set
       const imageSet = {
-        id: 'integrity-imageset-1',
+        id: 'images_integrity-1',
         name: 'Integrity Image Set',
         imageUrls: ['https://example.com/img1.jpg', 'https://example.com/img2.jpg'],
         createdAt: Date.now(),
@@ -625,14 +637,14 @@ test.describe('Storage Operations and Data Integrity', () => {
 
       // Create a template referencing the image set
       const template = {
-        id: 'integrity-template-1',
+        id: 'template_integrity-1',
         name: 'Integrity Template',
         caption: 'Template with images',
         settings: {
           mode: 'share_original' as const,
           caption: 'Template with images',
           useSpintax: false,
-          imageSetIds: ['integrity-imageset-1'],
+          imageSetIds: ['images_integrity-1'],
           delayBetweenGroups: 30,
           safetyLevel: 'balanced' as const,
           overnightPause: false,
@@ -649,14 +661,14 @@ test.describe('Storage Operations and Data Integrity', () => {
       // Verify both exist independently
       const getTemplatesResponse = await sendMessage(page, 'GET_TEMPLATES');
       const savedTemplate = getTemplatesResponse.data.find(
-        (t: { id: string }) => t.id === 'integrity-template-1'
+        (t: { id: string }) => t.id === 'template_integrity-1'
       );
       expect(savedTemplate).toBeDefined();
-      expect(savedTemplate.settings.imageSetIds).toContain('integrity-imageset-1');
+      expect(savedTemplate.settings.imageSetIds).toContain('images_integrity-1');
 
       const getImageSetsResponse = await sendMessage(page, 'GET_IMAGE_SETS');
       const savedImageSet = getImageSetsResponse.data.find(
-        (i: { id: string }) => i.id === 'integrity-imageset-1'
+        (i: { id: string }) => i.id === 'images_integrity-1'
       );
       expect(savedImageSet).toBeDefined();
       expect(savedImageSet.imageUrls).toHaveLength(2);
