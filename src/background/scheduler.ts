@@ -7,7 +7,7 @@ import { logger } from '../shared/logger';
 import type { ScheduledShare, ShareSettings } from '../shared/types';
 import { getAll, get, set } from '../shared/storage';
 import { calculateDelay } from './utils';
-import { executeShareJob, recoverJobs } from './job-runner';
+import { executeShareJob, isRunnerLive, recoverJobs } from './job-runner';
 import { ALARM_NAME, ALARM_PERIOD_MINUTES } from '../shared/constants';
 
 export async function setupAlarms(): Promise<void> {
@@ -21,15 +21,20 @@ export async function processScheduledShares(): Promise<void> {
   await recoverJobs();
   const now = Date.now();
   const scheduled = await getAll<ScheduledShare>('scheduledShares');
-  const pending = Object.values(scheduled).filter(
-    s => s.status === 'pending' && s.scheduledAt <= now
-  );
+  // Jobs advance one group per tick: a running job is due when its persisted
+  // nextRunAt has passed (the delay and overnight pause never block the worker).
+  const due = Object.values(scheduled).filter(share => {
+    if (isRunnerLive(share.id)) return false;
+    if (share.status === 'pending') return share.scheduledAt <= now;
+    if (share.status === 'running') return (share.nextRunAt ?? 0) <= now;
+    return false;
+  });
 
-  if (pending.length === 0) return;
+  if (due.length === 0) return;
 
-  logger.info('background', 'Processing scheduled shares', { count: pending.length });
+  logger.info('background', 'Processing scheduled shares', { count: due.length });
 
-  for (const share of pending) {
+  for (const share of due) {
     try {
       await executeShareJob(share.id);
     } catch (error) {

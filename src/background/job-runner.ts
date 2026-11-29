@@ -1,6 +1,10 @@
 /**
  * Job Runner
- * Executes a single share job using the state machine with checkpointing
+ * Executes share jobs one group per alarm tick.
+ *
+ * MV3 service workers are killed after ~30s idle and pending timers do not keep them
+ * alive, so the runner never sleeps between groups or overnight. It persists a
+ * `nextRunAt` and the 1-minute alarm resumes the job when it is due.
  */
 
 import { logger } from '../shared/logger';
@@ -11,6 +15,7 @@ import type {
   Group,
   JobCheckpoint,
   ShareJobState,
+  ShareJobStatus,
   FailureReason,
 } from '../shared/types';
 import {
@@ -25,14 +30,13 @@ import {
   getDailyPosts,
 } from '../shared/storage';
 import { transition, createInitialState } from '../shared/state-machine';
-import { calculateDelay, isOvernightPause, sleep, waitForOvernightPauseEnd } from './utils';
+import { calculateDelay, getOvernightPauseEndTime, isOvernightPause } from './utils';
 import { performShareInContentScript } from './share-executor';
 import { notifyUser } from './notifications';
 
 const INTERRUPTED_GROUP_ERROR = 'Interrupted - may or may not have posted; check manually';
 
-/** Why the loop stopped before every group was attempted. */
-type AbortReason = 'daily-limit-reached' | 'anomaly';
+type NotificationStatus = 'completed' | 'failed' | 'interrupted';
 
 // Track live runners so the alarm can tell a working job from an orphaned one.
 const liveRunners = new Set<string>();
@@ -99,6 +103,73 @@ function resumeJobState(state: ShareJobState | undefined, scheduledAt: number): 
   return transition(createInitialState(scheduledAt), { type: 'alarm-tick' });
 }
 
+function buildProgress(
+  groups: Group[],
+  completedGroups: GroupResult[],
+  errors: ShareProgress['errors'],
+  startedAt: number
+): ShareProgress {
+  return {
+    totalGroups: groups.length,
+    completedGroups: completedGroups.length,
+    successfulGroups: completedGroups.filter(result => result.success).length,
+    failedGroups: completedGroups.filter(result => !result.success).length,
+    errors,
+    startedAt,
+  };
+}
+
+async function persistProgress(
+  share: ScheduledShare,
+  status: ShareJobStatus,
+  progress: ShareProgress,
+  nextRunAt?: number
+): Promise<void> {
+  await set('scheduledShares', { ...share, status, progress, nextRunAt }, share.id);
+  broadcastProgress(share.id, progress);
+}
+
+function broadcastProgress(shareId: string, progress: ShareProgress): void {
+  chrome.runtime.sendMessage({ type: 'SHARE_PROGRESS', shareId, progress });
+}
+
+async function checkpoint(
+  shareId: string,
+  jobState: ShareJobState,
+  completedGroups: GroupResult[],
+  currentGroupIndex: number,
+  extra: { inFlightGroupId?: string; inFlightIndex?: number; nextRunAt?: number } = {}
+): Promise<void> {
+  const checkpoint: JobCheckpoint = {
+    shareId,
+    jobState,
+    completedGroups,
+    currentGroupIndex,
+    inFlightGroupId: extra.inFlightGroupId,
+    inFlightIndex: extra.inFlightIndex,
+    nextRunAt: extra.nextRunAt,
+    updatedAt: Date.now(),
+  };
+  await setJobCheckpoint(checkpoint);
+}
+
+async function finishJob(
+  share: ScheduledShare,
+  status: Extract<ShareJobStatus, 'completed' | 'failed' | 'interrupted'>,
+  progress: ShareProgress,
+  notifyStatus: NotificationStatus,
+  message?: string
+): Promise<void> {
+  await persistProgress(share, status, progress);
+  // Terminal state: the checkpoint has served its purpose.
+  await deleteJobCheckpoint(share.id);
+  await notifyUser(share.id, notifyStatus, progress.totalGroups, message);
+}
+
+/**
+ * Process at most one group for this share. Every exit path persists enough state for
+ * the next alarm tick (or a fresh service worker) to continue exactly where it stopped.
+ */
 export async function executeShareJob(shareId: string): Promise<void> {
   const share = await get<ScheduledShare>('scheduledShares', shareId);
   // 'running' is accepted so a recovered orphaned job can resume.
@@ -115,11 +186,11 @@ export async function executeShareJob(shareId: string): Promise<void> {
     const completedGroups: GroupResult[] = existingCheckpoint
       ? [...existingCheckpoint.completedGroups]
       : [];
-    let startIndex = existingCheckpoint?.currentGroupIndex ?? 0;
     const attempted = new Set(completedGroups.map(result => result.groupId));
+    let cursor = existingCheckpoint?.currentGroupIndex ?? 0;
 
     if (existingCheckpoint?.inFlightGroupId) {
-      const inFlightIndex = existingCheckpoint.inFlightIndex ?? startIndex;
+      const inFlightIndex = existingCheckpoint.inFlightIndex ?? cursor;
       const inFlightGroup =
         groups[inFlightIndex] ??
         groups.find(group => group.id === existingCheckpoint.inFlightGroupId);
@@ -133,7 +204,7 @@ export async function executeShareJob(shareId: string): Promise<void> {
         });
         attempted.add(existingCheckpoint.inFlightGroupId);
       }
-      startIndex = Math.max(startIndex, inFlightIndex + 1);
+      cursor = Math.max(cursor, inFlightIndex + 1);
     }
 
     let jobState: ShareJobState = resumeJobState(existingCheckpoint?.jobState, share.scheduledAt);
@@ -147,274 +218,198 @@ export async function executeShareJob(shareId: string): Promise<void> {
         retryable: false,
       }));
     const startedAt = share.progress?.startedAt ?? Date.now();
+    const progress = buildProgress(groups, completedGroups, errors, startedAt);
 
     if (existingCheckpoint) {
-      logger.info('background', 'Resuming job from checkpoint', { shareId, startIndex });
+      logger.info('background', 'Resuming job from checkpoint', { shareId, cursor });
     }
 
-    await set(
-      'scheduledShares',
-      {
-        ...share,
-        status: 'running',
-        progress: createInitialProgress(groups.length, startedAt, completedGroups, errors),
-      },
-      shareId
-    );
+    // Overnight pause: never keep the worker alive waiting, just schedule the resume.
+    if (isOvernightPause(settings)) {
+      const resumeAt = getOvernightPauseEndTime(settings)?.getTime();
+      if (resumeAt && resumeAt > Date.now()) {
+        await persistProgress(share, 'running', progress, resumeAt);
+        await checkpoint(shareId, jobState, completedGroups, cursor, { nextRunAt: resumeAt });
+        logger.info('background', 'Overnight pause - resuming later', { shareId, resumeAt });
+        return;
+      }
+    }
 
-    const maxPerDay = settings.maxPostsPerDay ?? 20;
-    let abortReason: AbortReason | null = null;
-    let abortMessage: string | undefined;
-
-    for (let i = startIndex; i < groups.length; i++) {
-      const group = groups[i];
-      if (!group) continue;
-      // Already attempted (resume): never post twice.
-      if (attempted.has(group.id)) continue;
-
-      const dailyPosts = await getDailyPosts();
-      if (dailyPosts >= maxPerDay) {
-        abortReason = 'daily-limit-reached';
-        abortMessage = 'Daily post limit reached';
-        errors.push({
-          groupId: group.id,
-          groupName: group.name,
-          error: abortMessage,
-          timestamp: Date.now(),
-          retryable: false,
-        });
-        jobState = transition(jobState, {
-          type: 'anomaly-detected',
-          payload: { reason: 'daily-limit-reached' as FailureReason },
-        });
+    let index = -1;
+    for (let i = cursor; i < groups.length; i++) {
+      const candidate = groups[i];
+      if (candidate && !attempted.has(candidate.id)) {
+        index = i;
         break;
       }
+    }
 
-      if (isOvernightPause(settings)) {
-        await waitForOvernightPauseEnd(settings);
-      }
+    if (index === -1) {
+      await finishJob(share, 'completed', progress, 'completed');
+      return;
+    }
 
-      jobState = transition(jobState, {
-        type: 'share-dialog-opened',
-        payload: { groupId: group.id },
+    const group = groups[index];
+    if (!group) return;
+
+    const maxPerDay = settings.maxPostsPerDay ?? 20;
+    if ((await getDailyPosts()) >= maxPerDay) {
+      errors.push({
+        groupId: group.id,
+        groupName: group.name,
+        error: 'Daily post limit reached',
+        timestamp: Date.now(),
+        retryable: false,
       });
-      await updateProgress(shareId, { currentGroupId: group.id, currentGroupName: group.name });
+      await finishJob(
+        share,
+        'interrupted',
+        buildProgress(groups, completedGroups, errors, startedAt),
+        'interrupted',
+        'Daily post limit reached'
+      );
+      return;
+    }
 
-      // Mark the group in flight *before* posting so a worker death mid-share is
-      // never mistaken for "not attempted".
-      await checkpoint(shareId, jobState, completedGroups, i, {
-        inFlightGroupId: group.id,
-        inFlightIndex: i,
-      });
+    jobState = transition(jobState, {
+      type: 'share-dialog-opened',
+      payload: { groupId: group.id },
+    });
+    await persistProgress(share, 'running', {
+      ...progress,
+      currentGroupId: group.id,
+      currentGroupName: group.name,
+    });
 
-      let anomalyStop = false;
-      try {
-        const result = await performShareInContentScript(
-          share.postUrl,
-          group.id,
-          group.name,
-          settings
-        );
-        attempted.add(group.id);
+    // Mark the group in flight *before* posting so a worker death mid-share is
+    // never mistaken for "not attempted".
+    await checkpoint(shareId, jobState, completedGroups, index, {
+      inFlightGroupId: group.id,
+      inFlightIndex: index,
+    });
 
-        if (result.success) {
-          await incrementDailyPosts(1);
-          completedGroups.push({
-            groupId: group.id,
-            groupName: group.name,
-            success: true,
-            timestamp: Date.now(),
-          });
-        } else {
-          completedGroups.push({
-            groupId: group.id,
-            groupName: group.name,
-            success: false,
-            error: result.error,
-            timestamp: Date.now(),
-          });
-          errors.push({
-            groupId: group.id,
-            groupName: group.name,
-            error: result.error || 'Unknown error',
-            timestamp: Date.now(),
-            retryable: !result.anomaly || result.anomaly.recoverable,
-          });
+    let abortReason: 'anomaly' | null = null;
+    let abortMessage: string | undefined;
+    try {
+      const result = await performShareInContentScript(
+        share.postUrl,
+        group.id,
+        group.name,
+        settings
+      );
+      attempted.add(group.id);
 
-          if (result.anomaly && !result.anomaly.recoverable) {
-            abortReason = 'anomaly';
-            abortMessage = result.error;
-            anomalyStop = true;
-            jobState = transition(jobState, {
-              type: 'anomaly-detected',
-              payload: { reason: result.anomaly.type as FailureReason },
-            });
-          }
-        }
-
-        if (!anomalyStop) {
-          jobState = transition(jobState, {
-            type: 'success',
-            payload: { groupId: groups[i + 1]?.id },
-          });
-        }
-      } catch (error) {
-        attempted.add(group.id);
-        const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+      if (result.success) {
+        await incrementDailyPosts(1);
+        completedGroups.push({
+          groupId: group.id,
+          groupName: group.name,
+          success: true,
+          timestamp: Date.now(),
+        });
+        jobState = transition(jobState, {
+          type: 'success',
+          payload: { groupId: groups[index + 1]?.id },
+        });
+      } else {
         completedGroups.push({
           groupId: group.id,
           groupName: group.name,
           success: false,
-          error: errorMsg,
+          error: result.error,
           timestamp: Date.now(),
         });
         errors.push({
           groupId: group.id,
           groupName: group.name,
-          error: errorMsg,
+          error: result.error || 'Unknown error',
           timestamp: Date.now(),
-          retryable: true,
+          retryable: !result.anomaly || result.anomaly.recoverable,
         });
-        jobState = transition(jobState, {
-          type: 'success',
-          payload: { groupId: groups[i + 1]?.id },
-        });
+
+        if (result.anomaly && !result.anomaly.recoverable) {
+          abortReason = 'anomaly';
+          abortMessage = result.error;
+          jobState = transition(jobState, {
+            type: 'anomaly-detected',
+            payload: { reason: result.anomaly.type as FailureReason },
+          });
+        } else {
+          jobState = transition(jobState, {
+            type: 'success',
+            payload: { groupId: groups[index + 1]?.id },
+          });
+        }
       }
-
-      // Checkpoint after each group (this also clears the in-flight marker).
-      await checkpoint(shareId, jobState, completedGroups, i + 1);
-
-      await updateProgress(shareId, {
-        completedGroups: completedGroups.length,
-        successfulGroups: completedGroups.filter(result => result.success).length,
-        failedGroups: completedGroups.filter(result => !result.success).length,
-        errors,
-        currentGroupId: undefined,
-        currentGroupName: undefined,
+    } catch (error) {
+      attempted.add(group.id);
+      const errorMsg = error instanceof Error ? error.message : 'Unknown error';
+      completedGroups.push({
+        groupId: group.id,
+        groupName: group.name,
+        success: false,
+        error: errorMsg,
+        timestamp: Date.now(),
       });
-
-      if (abortReason) break;
-
-      if (i < groups.length - 1) {
-        await sleep(calculateDelay(settings));
-      }
+      errors.push({
+        groupId: group.id,
+        groupName: group.name,
+        error: errorMsg,
+        timestamp: Date.now(),
+        retryable: true,
+      });
+      jobState = transition(jobState, {
+        type: 'success',
+        payload: { groupId: groups[index + 1]?.id },
+      });
     }
 
-    const allAttempted = groups.every(group => attempted.has(group.id));
-    // An aborted run is never "completed", even when the abort happened on the last
-    // group. A daily limit pauses the job (resumable); an anomaly fails it.
-    const status = abortReason
-      ? abortReason === 'daily-limit-reached'
-        ? 'interrupted'
-        : 'failed'
-      : 'completed';
-    if (!abortReason && !allAttempted) {
-      // Defensive: missing groups (deleted list entries) still finish the job.
-      logger.warn('background', 'Job finished without attempting every group', { shareId });
+    // Checkpoint after the group (this also clears the in-flight marker).
+    await checkpoint(shareId, jobState, completedGroups, index + 1);
+
+    const nextProgress = buildProgress(groups, completedGroups, errors, startedAt);
+
+    if (abortReason) {
+      // A CAPTCHA/checkpoint must stop the job: never 'completed' for an aborted run.
+      await finishJob(share, 'failed', nextProgress, 'failed', abortMessage);
+      return;
     }
 
-    const progress: ShareProgress = {
-      totalGroups: groups.length,
-      completedGroups: completedGroups.length,
-      successfulGroups: completedGroups.filter(result => result.success).length,
-      failedGroups: completedGroups.filter(result => !result.success).length,
-      errors,
-      startedAt,
-    };
+    const moreGroups = groups.some((candidate, i) => i > index && !attempted.has(candidate.id));
+    if (moreGroups) {
+      const nextRunAt = Date.now() + calculateDelay(settings);
+      await persistProgress(share, 'running', nextProgress, nextRunAt);
+      await checkpoint(shareId, jobState, completedGroups, index + 1, { nextRunAt });
+      return;
+    }
 
-    await set('scheduledShares', { ...share, status, progress }, shareId);
-
-    // Terminal state: the checkpoint has served its purpose.
-    await deleteJobCheckpoint(shareId);
-    await notifyUser(
-      shareId,
-      status === 'interrupted' ? 'interrupted' : status,
-      groups.length,
-      abortMessage
-    );
+    await finishJob(share, 'completed', nextProgress, 'completed');
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : 'Unknown error';
     logger.error('background', 'Job execution failed', { shareId, error: errorMsg });
 
     const startedAt = share.progress?.startedAt ?? Date.now();
-    await set(
-      'scheduledShares',
-      {
-        ...share,
-        status: 'failed',
-        progress: {
-          totalGroups: groups.length || (share.groupIds?.length ?? 0),
-          completedGroups: 0,
-          successfulGroups: 0,
-          failedGroups: 0,
-          errors: [
-            {
-              groupId: '',
-              groupName: '',
-              error: errorMsg,
-              timestamp: Date.now(),
-              retryable: false,
-            },
-          ],
-          startedAt,
+    await persistProgress(share, 'failed', {
+      totalGroups: groups.length || (share.groupIds?.length ?? 0),
+      completedGroups: 0,
+      successfulGroups: 0,
+      failedGroups: 0,
+      errors: [
+        {
+          groupId: '',
+          groupName: '',
+          error: errorMsg,
+          timestamp: Date.now(),
+          retryable: false,
         },
-      },
-      shareId
-    );
-
+      ],
+      startedAt,
+    });
     await deleteJobCheckpoint(shareId);
     await notifyUser(shareId, 'failed', groups.length || (share.groupIds?.length ?? 0));
   } finally {
     markRunnerDead(shareId);
   }
-}
-
-function createInitialProgress(
-  totalGroups: number,
-  startedAt: number,
-  completedGroups: GroupResult[],
-  errors: ShareProgress['errors']
-): ShareProgress {
-  return {
-    totalGroups,
-    completedGroups: completedGroups.length,
-    successfulGroups: completedGroups.filter(result => result.success).length,
-    failedGroups: completedGroups.filter(result => !result.success).length,
-    errors,
-    startedAt,
-  };
-}
-
-async function updateProgress(shareId: string, updates: Partial<ShareProgress>): Promise<void> {
-  const share = await get<ScheduledShare>('scheduledShares', shareId);
-  if (share && share.progress) {
-    const newProgress: ShareProgress = { ...share.progress, ...updates };
-    await set('scheduledShares', { ...share, progress: newProgress }, shareId);
-    broadcastProgress(shareId, newProgress);
-  }
-}
-
-function broadcastProgress(shareId: string, progress: ShareProgress): void {
-  chrome.runtime.sendMessage({ type: 'SHARE_PROGRESS', shareId, progress });
-}
-
-async function checkpoint(
-  shareId: string,
-  jobState: ShareJobState,
-  completedGroups: GroupResult[],
-  currentGroupIndex: number,
-  inFlight: { inFlightGroupId?: string; inFlightIndex?: number } = {}
-): Promise<void> {
-  const checkpoint: JobCheckpoint = {
-    shareId,
-    jobState,
-    completedGroups,
-    currentGroupIndex,
-    inFlightGroupId: inFlight.inFlightGroupId,
-    inFlightIndex: inFlight.inFlightIndex,
-    updatedAt: Date.now(),
-  };
-  await setJobCheckpoint(checkpoint);
 }
 
 function progressFromResults(share: ScheduledShare, results: GroupResult[]): ShareProgress {
@@ -442,10 +437,13 @@ function progressFromResults(share: ScheduledShare, results: GroupResult[]): Sha
 export async function recoverJobs(): Promise<void> {
   const checkpoints = await getAll<JobCheckpoint>('jobCheckpoints');
   const shares = await getAll<ScheduledShare>('scheduledShares');
+  const now = Date.now();
 
   // Orphaned 'running' shares (worker died, or a previous run threw before finishing).
   for (const share of Object.values(shares)) {
     if (share.status !== 'running' || liveRunners.has(share.id)) continue;
+    // A between-group wait is a normal 'running' share with a future nextRunAt.
+    if ((share.nextRunAt ?? 0) > now) continue;
 
     const checkpoint = checkpoints[share.id];
     if (!checkpoint) {

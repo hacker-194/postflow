@@ -175,6 +175,42 @@ describe('executeShareJob', () => {
     );
   });
 
+  it('processes one group per tick and schedules the next run instead of sleeping', async () => {
+    const share = makeShare({ groupIds: ['g1', 'g2'] });
+    await seed([makeGroup('g1'), makeGroup('g2')], share);
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript).toHaveBeenCalledTimes(1);
+    const afterFirstTick = await loadShare(share.id);
+    expect(afterFirstTick.status).toBe('running');
+    expect(afterFirstTick.nextRunAt).toBeGreaterThanOrEqual(Date.now() + 59_000);
+    expect(afterFirstTick.progress?.completedGroups).toBe(1);
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript).toHaveBeenCalledTimes(2);
+    const afterSecondTick = await loadShare(share.id);
+    expect(afterSecondTick.status).toBe('completed');
+    expect(afterSecondTick.nextRunAt).toBeUndefined();
+    expect(afterSecondTick.progress?.completedGroups).toBe(2);
+  });
+
+  it('schedules the overnight resume instead of waiting inside the worker', async () => {
+    const share = makeShare({ groupIds: ['g1'] });
+    await seed([makeGroup('g1')], share);
+    const resumeAt = Date.now() + 3_600_000;
+    mocks.isOvernightPause.mockReturnValue(true);
+    mocks.getOvernightPauseEndTime.mockReturnValue(new Date(resumeAt));
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript).not.toHaveBeenCalled();
+    const stored = await loadShare(share.id);
+    expect(stored.status).toBe('running');
+    expect(stored.nextRunAt).toBe(resumeAt);
+  });
+
   it('resumes from a checkpoint without re-posting completed groups', async () => {
     const share = makeShare({ groupIds: ['g1', 'g2'] });
     await seed([makeGroup('g1'), makeGroup('g2')], share);
