@@ -2,18 +2,18 @@
 
 ## Tech Stack
 
-| Layer | Technology | Version |
-|-------|-----------|---------|
-| Language | TypeScript | 5.6+ |
-| Framework | React | 18.3 |
-| Build | Vite | 5.4 |
-| Extension | Manifest V3 | Chrome 88+ |
-| Storage | IndexedDB (idb) | 8.0 |
-| State | Zustand | 4.5 |
-| Icons | Lucide React | 0.46 |
-| Dates | date-fns | 3.6 |
-| Testing | Vitest + Playwright | 2.1 / 1.46 |
-| Linting | ESLint (flat) + Prettier | 9.13 / 3.3 |
+| Layer     | Technology               | Version    |
+| --------- | ------------------------ | ---------- |
+| Language  | TypeScript               | 5.6+       |
+| Framework | React                    | 18.3       |
+| Build     | Vite                     | 5.4        |
+| Extension | Manifest V3              | Chrome 88+ |
+| Storage   | IndexedDB (idb)          | 8.0        |
+| State     | Zustand                  | 4.5        |
+| Icons     | Lucide React             | 0.46       |
+| Dates     | date-fns                 | 3.6        |
+| Testing   | Vitest + Playwright      | 2.1 / 1.46 |
+| Linting   | ESLint (flat) + Prettier | 9.13 / 3.3 |
 
 ## Project Structure
 
@@ -54,7 +54,7 @@ npm run prepare       # Husky setup (git hooks)
 ## Code Conventions
 
 - **File naming**: kebab-case for files, PascalCase for React components
-- **Types**: Strict TypeScript, no `any` without justification (25 pre-existing warnings in sanitization/storage)
+- **Types**: Strict TypeScript, no `any` without justification; `npx tsc --noEmit` must stay at 0 errors
 - **Imports**: Grouped: external → internal → relative; `type` imports for types
 - **Components**: Function components with explicit props interfaces
 - **State**: Zustand for global, useState for local
@@ -95,8 +95,10 @@ npm run prepare       # Husky setup (git hooks)
 ### Scheduling (Background Alarms)
 
 ```typescript
-// 1-minute alarm processes pending shares
-// Respects: safety level delays, overnight pause, daily limit
+// 1-minute alarm processes due shares (one group per tick)
+// Delay/overnight pause are persisted as nextRunAt, never in-process sleeps
+// (MV3 workers are killed when idle; pending timers don't keep them alive)
+// Per-group checkpoints make restarts resumable without re-posting
 // Progress broadcast via runtime.sendMessage
 ```
 
@@ -144,20 +146,20 @@ npm run prepare       # Husky setup (git hooks)
 
 ## Where to Look
 
-| I want to... | Look at... |
-|--------------|------------|
-| Add a new data type | `src/shared/types.ts` + `storage.ts` namespaces |
-| Add a settings option | `src/shared/types.ts` (UserSettings) + `options/index.tsx` |
-| Change sharing logic | `src/background/index.ts` (performShare, executeShare) |
-| Modify share sheet UI | `src/content/index.ts` (createShareSheet) |
-| Add popup feature | `src/popup/index.tsx` (tabs + components) |
+| I want to...          | Look at...                                                     |
+| --------------------- | -------------------------------------------------------------- |
+| Add a new data type   | `src/shared/types.ts` + `storage.ts` namespaces                |
+| Add a settings option | `src/shared/types.ts` (UserSettings) + `options/index.tsx`     |
+| Change sharing logic  | `src/background/index.ts` (performShare, executeShare)         |
+| Modify share sheet UI | `src/content/index.ts` (createShareSheet)                      |
+| Add popup feature     | `src/popup/index.tsx` (tabs + components)                      |
 | Fix selector breakage | `src/content/index.ts` (extractPostPreview, injectShareButton) |
-| Add validation | `src/shared/security.ts` |
-| Run tests | `npm run test` (unit) / `npm run test:e2e` (E2E) |
+| Add validation        | `src/shared/security.ts`                                       |
+| Run tests             | `npm run test` (unit) / `npm run test:e2e` (E2E)               |
 
 ## Known Limitations
 
-1. **No E2E tests** — Playwright config exists but `e2e/` is empty
+1. **E2E tests need a Chromium download** — 9 Playwright specs live in `e2e/`; run `npx playwright install chromium` first
 2. **FB selectors brittle** — Auto-generated classes change monthly
 3. **No cross-browser** — Chrome-only (MV3, no Firefox/Safari manifest)
 4. **No automated selector recovery** — Manual maintenance required

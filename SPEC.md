@@ -150,22 +150,27 @@ UserSettings {
 ### 5.1 Delay & Jitter (`calculateDelay`)
 
 ```typescript
-base = settings.delayBetweenGroups || 30000;
+base = settings.delayBetweenGroups || 60000; // default 60s
 range = SAFETY_LEVEL_DELAYS[safetyLevel]; // fast: 10-20k, balanced: 30-60k, safe: 90-180k
 jitter = random(range.min, range.max);
 return base + jitter;
 ```
 
-### 5.2 Overnight Pause (`isOvernightPause`, `waitForOvernightPauseEnd`)
+With the default base delay this is 70-80s on `fast`, 90-120s on `balanced` and 150-240s on `safe`,
+plus any user increase to `delayBetweenGroups`.
 
-- Parses HH:MM → minutes since midnight
-- Handles overnight spans (start > end)
-- Sleeps until end time (next day if passed)
+### 5.2 Overnight Pause (`isOvernightPause`, `getOvernightPauseEndTime`)
+
+- Parses HH:MM → minutes since midnight (invalid input never pauses)
+- Handles overnight spans (start > end); `start === end` never pauses
+- Never sleeps inside the service worker: the job stores `nextRunAt` at the end time and the
+  1-minute alarm resumes it
 
 ### 5.3 Daily Counter Reset
 
-- On each alarm tick: compare `dailyPostsDate` with today
+- On each alarm tick: compare `dailyPostsDate` with the local date key (`localDateKey()`)
 - If different → reset `dailyPosts` to 0, update date
+- Local time is used so the reset matches the overnight pause at local midnight, not UTC midnight
 
 ### 5.4 Group Extraction (Facebook)
 

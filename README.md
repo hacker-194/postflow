@@ -12,7 +12,7 @@ A free, open-source Chrome extension for sharing posts to multiple Facebook grou
 - **Share to Multiple Groups** — Select multiple Facebook groups and share a post to all of them sequentially
 - **Spintax Support** — Use `{option1|option2|option3}` syntax for automatic content variation
 - **Scheduled Sharing** — Schedule shares for future dates/times
-- **Safety First** — Conservative delays (30-120s), daily limits, overnight pause (22:00-07:00)
+- **Safety First** — Conservative delays (70-240s depending on safety level), daily limits, overnight pause (22:00-07:00)
 - **Multi-Platform** — Facebook Groups, WhatsApp Groups, Messenger Groups
 - **Templates & Images** — Save reusable caption templates and image sets
 - **History & Analytics** — Track sharing history with success/failure rates
@@ -61,11 +61,17 @@ Nested spintax:
 
 ## Safety Features
 
-- **Conservative Delays**: 30-120 seconds between groups (configurable)
-- **Daily Limit**: Maximum 200 posts per day (configurable)
-- **Overnight Pause**: Automatic pause 22:00-07:00 local time
-- **Anomaly Detection**: Detects CAPTCHA, checkpoints, rate limits, blocked actions
-- **Checkpoint Recovery**: Resumes from last successful group after browser restart
+- **Conservative Delays**: the configured base delay (default 60s) plus a safety jitter — fast 70-80s, balanced 90-120s, safe 150-240s between groups
+- **Daily Limit**: Maximum 200 posts per day (configurable), reset at local midnight
+- **Overnight Pause**: Automatic pause 22:00-07:00 local time; the job sleeps outside the browser and resumes by itself
+- **Anomaly Detection**: Detects CAPTCHA, checkpoints, rate limits, blocked actions; a CAPTCHA or checkpoint always stops the job
+- **Checkpoint Recovery**: every attempt is checkpointed. After a browser or service-worker restart the job resumes at the next unattempted group and never posts the same group twice. A group that was mid-share when the worker died is marked failed ("may or may not have posted; check manually") instead of being retried.
+
+### Notifications
+
+Desktop notifications are created with `silent: !soundNotifications`, so the **sound setting only takes
+effect while desktop notifications are enabled** (and the OS allows notification sounds). MV3 service
+workers have no `window` or AudioContext, so the extension cannot play its own sounds.
 
 ## Architecture
 

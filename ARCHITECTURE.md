@@ -270,36 +270,51 @@ GroupList {
 ### Delay Calculation (`calculateDelay`)
 
 ```typescript
-baseDelay = settings.delayBetweenGroups || 30000  // 30s default
+baseDelay = settings.delayBetweenGroups || 60000  // 60s default
 jitter = random(SAFETY_LEVEL_DELAYS[safetyLevel].min, .max)
 total = baseDelay + jitter
 ```
 
-| Safety Level | Min Jitter | Max Jitter | Effective Range (with 30s base) |
+| Safety Level | Min Jitter | Max Jitter | Effective Range (with 60s base) |
 | ------------ | ---------- | ---------- | ------------------------------- |
-| `fast`       | 10s        | 20s        | 40–50s                          |
-| `balanced`   | 30s        | 60s        | 60–90s                          |
-| `safe`       | 90s        | 180s       | 120–210s                        |
+| `fast`       | 10s        | 20s        | 70–80s                          |
+| `balanced`   | 30s        | 60s        | 90–120s                         |
+| `safe`       | 90s        | 180s       | 150–240s                        |
+
+Any user increase to `delayBetweenGroups` adds to these ranges.
 
 ### Overnight Pause
 
-- Parses `overnightStart`/`overnightEnd` (HH:MM)
+- Parses `overnightStart`/`overnightEnd` (HH:MM); invalid or equal times never pause
 - Handles overnight span (e.g., 22:00–07:00)
-- `waitForOvernightPauseEnd` sleeps until end time (next day if needed)
+- `getOvernightPauseEndTime` returns the next window end; the runner stores it as `nextRunAt`
+  instead of sleeping (MV3 workers die when idle)
 
 ### Scheduler
 
 - **Alarm:** `fgp-scheduler` every 1 minute
-- **On tick:** `processScheduledShares()` finds `pending` shares with `scheduledAt <= now`
-- **Execution:** `executeShare(shareId)` — runs sequentially through groups with delays
-- **Daily reset:** Checks `dailyPostsDate` vs today, resets counter
+- **On tick:** `processScheduledShares()` first recovers orphaned jobs, then picks shares that are due —
+  `pending` with `scheduledAt <= now`, or `running` with `nextRunAt <= now` and no live runner
+- **Execution:** `executeShareJob(shareId)` advances **one group per tick**, then persists `nextRunAt`
+  for the next group. No `setTimeout`/sleep holds the service worker open.
+- **Daily reset:** Checks `dailyPostsDate` vs the local date key, resets counter
 - **Daily cap:** `maxPostsPerDay` (default 200) — stops share job if exceeded
 
-### Recovery After Restart
+### Checkpointing & Recovery
 
-- Service worker restarts → `onStartup` → `setupAlarms()` + `processScheduledShares()`
-- Pending shares with past `scheduledAt` execute immediately
-- In-progress shares (`status: 'running'`) — **not resumed**; stay as `running` until next tick (no checkpointing)
+- Before posting, the runner writes a checkpoint with `inFlightGroupId` (+ index); after the group it
+  writes the result and clears the marker.
+- Resume seeds `completedGroups` from the checkpoint and skips every attempted group, including failures
+  (a failed verification may still have posted).
+- A group left in flight by a dead worker is recorded as failed —
+  "Interrupted - may or may not have posted; check manually" — and is never retried automatically.
+- Service worker restarts → `onStartup`/install → `processScheduledShares()` → `recoverJobs()`:
+  - `running` without a live runner and with a due `nextRunAt` → `pending` (resume)
+  - `running` with no checkpoint → `interrupted`
+  - terminal checkpoint states are finalised and their checkpoints deleted
+- Checkpoints are only deleted when the job reaches a terminal state.
+- A non-recoverable anomaly (CAPTCHA, checkpoint, sharing disabled, admin approval) aborts the job as
+  `failed`, never `completed`; hitting the daily cap yields `interrupted`.
 
 ---
 
@@ -335,37 +350,37 @@ total = baseDelay + jitter
 
 ## 11. Fragile Points (Likely to Break on FB Changes)
 
-| Area                                | Selectors / Logic                                               | Risk                                          |
-| ----------------------------------- | --------------------------------------------------------------- | --------------------------------------------- |
-| **Native share button**             | `[data-testid="share-button"]`                                  | High — testid may change                      |
-| **Share dialog**                    | `[role="dialog"]` + text "Share"                                | High — role/text may change                   |
-| **Group input in dialog**           | `input[placeholder*="group" i]`, `input[aria-label*="group" i]` | High — placeholder/aria-label vary by locale  |
-| **Post button in dialog**           | `[role="button"]` with text "Post"/"Share"                      | High — text varies by locale, role may change |
-| **Post text extraction**            | 4+ fallback selectors including 80-char auto-generated class    | Very High — comet classes change monthly      |
-| **Author name/link**                | `a[href*="/user/"]`, `[role="heading"] strong`                  | Medium                                        |
-| **Image extraction**                | `img[src*="scontent"]`, `img[src*="fbcdn"]`                     | Medium — CDN domains stable                   |
-| **Group feed sync**                 | 9 item selectors, 7 name selectors, 2 link selectors            | Very High — feed layout changes frequently    |
-| **Group ID from URL**               | Regex `groups\/(\d+)` or `groups\/([^\/?]+)`                    | Low — URL structure stable                    |
-| **Service worker 5-min timeout**    | Alarms handle scheduling                                        | Medium — non-alarm tasks may delay            |
-| **No CAPTCHA/checkpoint detection** | None implemented                                                | Critical — account risk                       |
+| Area                             | Selectors / Logic                                               | Risk                                          |
+| -------------------------------- | --------------------------------------------------------------- | --------------------------------------------- |
+| **Native share button**          | `[data-testid="share-button"]`                                  | High — testid may change                      |
+| **Share dialog**                 | `[role="dialog"]` + text "Share"                                | High — role/text may change                   |
+| **Group input in dialog**        | `input[placeholder*="group" i]`, `input[aria-label*="group" i]` | High — placeholder/aria-label vary by locale  |
+| **Post button in dialog**        | `[role="button"]` with text "Post"/"Share"                      | High — text varies by locale, role may change |
+| **Post text extraction**         | 4+ fallback selectors including 80-char auto-generated class    | Very High — comet classes change monthly      |
+| **Author name/link**             | `a[href*="/user/"]`, `[role="heading"] strong`                  | Medium                                        |
+| **Image extraction**             | `img[src*="scontent"]`, `img[src*="fbcdn"]`                     | Medium — CDN domains stable                   |
+| **Group feed sync**              | 9 item selectors, 7 name selectors, 2 link selectors            | Very High — feed layout changes frequently    |
+| **Group ID from URL**            | Regex `groups\/(\d+)` or `groups\/([^\/?]+)`                    | Low — URL structure stable                    |
+| **Service worker 5-min timeout** | Alarms handle scheduling                                        | Medium — non-alarm tasks may delay            |
+| **CAPTCHA/checkpoint detection** | Text/selector heuristics in `fb-adapter/detect-anomaly`         | Medium — heuristic, stops job on detection    |
 
 ---
 
 ## 12. Current Gaps vs. Requirements
 
-| Requirement                  | Current Status                                            |
-| ---------------------------- | --------------------------------------------------------- |
-| Shadow DOM for share sheet   | ❌ Regular DOM (CSS leakage risk)                         |
-| Spintax parsing              | ❌ Detection only, no expansion                           |
-| First comment posting        | ❌ UI only, not implemented in automation                 |
-| CAPTCHA/checkpoint detection | ❌ None                                                   |
-| Job resume after SW restart  | ❌ Running jobs stuck as `running`                        |
-| "Repost as me" mode          | ❌ UI only, `performShare` always uses share flow         |
-| Video/reel share mode        | ⚠️ Detected but uses same share flow                      |
-| E2E tests                    | ❌ Playwright config exists, `e2e/` empty                 |
-| Unit tests                   | ✅ `security.test.ts`, `storage.test.ts`                  |
-| TypeScript strictness        | ⚠️ 25 pre-existing `any` warnings in sanitization/storage |
-| Multi-platform (WA/MS)       | ✅ Implemented but selectors very brittle                 |
+| Requirement                  | Current Status                                      |
+| ---------------------------- | --------------------------------------------------- |
+| Shadow DOM for share sheet   | ✅ Closed→open shadow root (CSS isolated)           |
+| Spintax parsing              | ✅ Parsed and expanded                              |
+| First comment posting        | ⚠️ Input found and filled, depends on dialog layout |
+| CAPTCHA/checkpoint detection | ✅ Stops the job on non-recoverable anomalies       |
+| Job resume after SW restart  | ✅ Checkpointed, alarm-driven resume                |
+| "Repost as me" mode          | ❌ UI only, `performShare` always uses share flow   |
+| Video/reel share mode        | ⚠️ Detected but uses same share flow                |
+| E2E tests                    | ✅ 9 Playwright specs in `e2e/`                     |
+| Unit tests                   | ✅ Vitest, `npm test`                               |
+| TypeScript strictness        | ✅ `npx tsc --noEmit` clean, 0 lint errors          |
+| Multi-platform (WA/MS)       | ✅ Implemented but selectors very brittle           |
 
 ---
 
