@@ -35,11 +35,13 @@ describe('spintax', () => {
 
     it('parses nested spintax', () => {
       const result = parseSpintax('{a{b|c}|d}');
-      expect(result[0].type).toBe('spin');
+      const root = result[0];
+      if (!root || root.type !== 'spin') throw new Error('expected a spin node');
       // First option has nested spintax
-      const firstOption = result[0].options[0];
+      const firstOption = root.options[0];
+      if (!firstOption) throw new Error('expected a first option');
       expect(firstOption.nodes[0]).toEqual({ type: 'text', value: 'a' });
-      expect(firstOption.nodes[1].type).toBe('spin');
+      expect(firstOption.nodes[1]?.type).toBe('spin');
     });
 
     it('handles empty input', () => {
@@ -80,7 +82,7 @@ describe('spintax', () => {
       const vals = [0.1, 0.1, 0.6, 0.1, 0.1, 0.6, 0.6, 0.6];
       const rng = (() => {
         let i = 0;
-        return () => vals[i++];
+        return () => vals[i++] ?? 0;
       })();
       const results = new Set<string>();
       for (let i = 0; i < 4; i++) results.add(expandSpintax(ast, rng));

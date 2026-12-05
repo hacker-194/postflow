@@ -20,7 +20,7 @@ test.beforeAll(async () => {
     );
   }
 
-  persistentContext = await chromium.launchPersistentContext('', {
+  persistentContext = await chromium.launchPersistentContext(process.env.FGP_E2E_PROFILE ?? '', {
     channel: 'chromium',
     headless: false,
     args: [
@@ -387,7 +387,9 @@ async function createMockFacebookPageWithPosition(
  */
 async function getFgpShareButton(page: Page, index: number = 0) {
   const button = page.locator('.fgp-share-to-groups-btn').nth(index);
-  await expect(button).toBeVisible({ timeout: 10000 });
+  // The injector waits for a GET_USER_SETTINGS round trip, and an idle MV3 worker
+  // can take a few seconds to wake, so 10s was flaky on a loaded machine.
+  await expect(button).toBeVisible({ timeout: 20000 });
   return button;
 }
 
@@ -401,12 +403,43 @@ async function getShareSheet(page: Page) {
 }
 
 /**
+ * Expects an element in Shadow DOM to be visible.
+ */
+async function expectInShadowDom(page: Page, selector: string, options?: { timeout?: number }) {
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: options?.timeout || 10000 });
+  await host.evaluate((el, sel) => {
+    const element = el.shadowRoot?.querySelector(sel);
+    if (!element) throw new Error(`Element not found in Shadow DOM: ${sel}`);
+    return element;
+  }, selector);
+}
+
+/**
+ * Gets text content of an element in Shadow DOM.
+ */
+async function getTextInShadowDom(page: Page, selector: string) {
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: 10000 });
+  return host.evaluate((el, sel) => {
+    const element = el.shadowRoot?.querySelector(sel);
+    return element?.textContent || '';
+  }, selector);
+}
+
+/**
  * Closes the share sheet via the close button or overlay click.
  */
 async function closeShareSheet(page: Page) {
-  const closeBtn = page.locator('.fgp-close-btn');
-  if (await closeBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-    await closeBtn.click();
+  const host = page.locator('#fgp-share-sheet-host');
+  await expect(host).toBeVisible({ timeout: 5000 });
+
+  // Try close button first
+  const closeBtn = host.evaluate(el => el.shadowRoot?.querySelector('.fgp-close-btn'));
+  if (await closeBtn) {
+    await host.evaluate(el => {
+      el.shadowRoot?.querySelector('.fgp-close-btn')?.click();
+    });
   } else {
     // Click overlay to close
     await page.locator('.fgp-overlay').click({ position: { x: 10, y: 10 } });
@@ -578,9 +611,11 @@ test.describe('Content Script - Share Sheet Opening', () => {
   let page: Page;
 
   test.beforeEach(async () => {
+    // Seed settings so this block does not depend on earlier tests leaving
+    // showShareButton at its default.
+    await setExtensionStorage({ showShareButton: true, shareButtonPosition: 'after_share' });
     page = await persistentContext.newPage();
     await createMockFacebookPage(page);
-    // User settings already initialized in beforeAll
   });
 
   test.afterEach(async () => {
@@ -595,11 +630,12 @@ test.describe('Content Script - Share Sheet Opening', () => {
     const shareSheet = await getShareSheet(page);
     await expect(shareSheet).toBeVisible();
 
-    // Verify share sheet structure
-    await expect(page.locator('.fgp-overlay')).toBeVisible();
-    await expect(page.locator('.fgp-sheet')).toBeVisible();
-    await expect(page.locator('.fgp-header h2')).toContainText('Share to Groups');
-    await expect(page.locator('.fgp-close-btn')).toBeVisible();
+    // Verify share sheet structure via Shadow DOM
+    await expectInShadowDom(page, '.fgp-overlay');
+    await expectInShadowDom(page, '.fgp-sheet');
+    const headerText = await getTextInShadowDom(page, '.fgp-header h2');
+    expect(headerText).toContain('Share to Groups');
+    await expectInShadowDom(page, '.fgp-close-btn');
   });
 
   test('share sheet shows post preview with author, text, and images', async () => {
@@ -608,13 +644,17 @@ test.describe('Content Script - Share Sheet Opening', () => {
 
     await getShareSheet(page);
 
-    // Check preview section
-    await expect(page.locator('.fgp-preview')).toBeVisible();
-    await expect(page.locator('.fgp-preview-author')).toContainText('Test User');
-    await expect(page.locator('.fgp-preview-text')).toContainText('This is a test post');
+    // Check preview section via Shadow DOM
+    await expectInShadowDom(page, '.fgp-preview');
+    const authorText = await getTextInShadowDom(page, '.fgp-preview-author');
+    expect(authorText).toContain('Test User');
+    const previewText = await getTextInShadowDom(page, '.fgp-preview-text');
+    expect(previewText).toContain('This is a test post');
 
     // Debug: check what images are in the preview
-    const previewImages = await page.locator('.fgp-preview-images').count();
+    const previewImages = await page
+      .locator('#fgp-share-sheet-host')
+      .evaluate(el => el.shadowRoot?.querySelectorAll('.fgp-preview-image').length || 0);
     console.log('[TEST] Preview images count:', previewImages);
     const allImages = await page.locator('img').all();
     for (const img of allImages) {
@@ -622,7 +662,11 @@ test.describe('Content Script - Share Sheet Opening', () => {
       console.log('[TEST] Image src:', src);
     }
 
-    await expect(page.locator('.fgp-preview-image')).toBeVisible();
+    // Check for preview image in Shadow DOM
+    const imageExists = await page
+      .locator('#fgp-share-sheet-host')
+      .evaluate(el => !!el.shadowRoot?.querySelector('.fgp-preview-image'));
+    expect(imageExists).toBe(true);
   });
 
   test('share sheet shows video/reel indicator for video posts', async () => {
@@ -1184,9 +1228,31 @@ test.describe('Content Script - Error Handling', () => {
   let page: Page;
 
   test.beforeEach(async () => {
+    // The share-sheet tests need a list to select from; seed it here instead of
+    // depending on a test in another block having run first.
+    await setExtensionStorage({
+      groupLists: {
+        list_1: {
+          id: 'list_1',
+          name: 'My Groups',
+          groupIds: ['g1'],
+          color: '#1877f2',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+      },
+      groups: {
+        g1: {
+          id: 'g1',
+          name: 'Test Group',
+          url: 'https://fb.com/groups/test',
+          memberCount: 100,
+        },
+      },
+    });
+    await setExtensionStorage({ showShareButton: true, shareButtonPosition: 'after_share' });
     page = await persistentContext.newPage();
     await createMockFacebookPage(page);
-    // User settings already initialized in beforeAll
   });
 
   test.afterEach(async () => {
@@ -1214,15 +1280,28 @@ test.describe('Content Script - Error Handling', () => {
   });
 
   test('handles missing post preview gracefully', async () => {
-    // Create a page without proper post structure
-    await page.setContent(`
-      <html><body>
-        <div class="share-button-container">
-          <button class="fb-action-btn" data-testid="share-button">↗️ Share</button>
-        </div>
-      </body></html>
-    `);
-    await page.waitForTimeout(2000);
+    // A real post container whose preview cannot be extracted (no author/text).
+    // It has to arrive by navigation: setContent() swaps the body out from under the
+    // injector's MutationObserver, so nothing would be injected at all.
+    await page.route('https://facebook.com/empty-post', route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `
+          <html><body>
+            <article role="article" data-pagelet="FeedUnit_1">
+              <div class="post-actions">
+                <div class="share-button-container">
+                  <button class="fb-action-btn" data-testid="share-button">↗️ Share</button>
+                </div>
+              </div>
+            </article>
+          </body></html>
+        `,
+      })
+    );
+    await page.goto('https://facebook.com/empty-post', { waitUntil: 'domcontentloaded' });
+    await page.waitForTimeout(4000);
 
     const fgpButton = await getFgpShareButton(page, 0);
     await fgpButton.click();

@@ -105,6 +105,7 @@ function hasTextMatch(element: Element, keywords: string[]): boolean {
 }
 
 function isVisible(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   const style = getComputedStyle(el);
   return (
     style.display !== 'none' &&
@@ -175,13 +176,18 @@ export function createPostButtonStrategy(): SelectorStrategy<HTMLButtonElement> 
 
       const buttons = dialog.querySelectorAll('button, [role="button"]');
       for (const btn of buttons) {
-        if (isVisible(btn) && !btn.disabled && hasTextMatch(btn, POST_TEXTS)) {
+        if (
+          isVisible(btn) &&
+          !(btn as HTMLButtonElement).disabled &&
+          hasTextMatch(btn, POST_TEXTS)
+        ) {
           return btn as HTMLButtonElement;
         }
       }
       return null;
     },
-    validate: el => isVisible(el) && !el.disabled && hasTextMatch(el, POST_TEXTS),
+    validate: el =>
+      isVisible(el) && !(el as HTMLButtonElement).disabled && hasTextMatch(el, POST_TEXTS),
   };
 }
 

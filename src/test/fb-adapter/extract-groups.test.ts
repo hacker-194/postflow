@@ -1,6 +1,12 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { extractGroupsFromPage } from '../../content/fb-adapter/extract-groups';
 
+function groupAt(groups: ReturnType<typeof extractGroupsFromPage>, index: number) {
+  const group = groups[index];
+  if (!group) throw new Error(`Expected a group at index ${index}`);
+  return group;
+}
+
 describe('extractGroupsFromPage', () => {
   beforeEach(() => {
     document.body.innerHTML = `
@@ -30,29 +36,29 @@ describe('extractGroupsFromPage', () => {
   it('extracts group id from URL', () => {
     const groups = extractGroupsFromPage();
     expect(groups).toHaveLength(3);
-    expect(groups[0].id).toBe('123456789');
-    expect(groups[1].id).toBe('987654321');
-    expect(groups[2].id).toBe('111222333');
+    expect(groupAt(groups, 0).id).toBe('123456789');
+    expect(groupAt(groups, 1).id).toBe('987654321');
+    expect(groupAt(groups, 2).id).toBe('111222333');
   });
 
   it('extracts group name from heading', () => {
     const groups = extractGroupsFromPage();
-    expect(groups[0].name).toBe('Test Group 1');
-    expect(groups[1].name).toBe('Test Group 2');
-    expect(groups[2].name).toBe('Test Group 3');
+    expect(groupAt(groups, 0).name).toBe('Test Group 1');
+    expect(groupAt(groups, 1).name).toBe('Test Group 2');
+    expect(groupAt(groups, 2).name).toBe('Test Group 3');
   });
 
   it('extracts group URL', () => {
     const groups = extractGroupsFromPage();
-    expect(groups[0].url).toContain('/groups/123456789');
-    expect(groups[1].url).toContain('/groups/987654321');
+    expect(groupAt(groups, 0).url).toContain('/groups/123456789');
+    expect(groupAt(groups, 1).url).toContain('/groups/987654321');
   });
 
   it('parses member count from text', () => {
     const groups = extractGroupsFromPage();
-    expect(groups[0].memberCount).toBe(1234);
-    expect(groups[1].memberCount).toBe(5678);
-    expect(groups[2].memberCount).toBe(999);
+    expect(groupAt(groups, 0).memberCount).toBe(1234);
+    expect(groupAt(groups, 1).memberCount).toBe(5678);
+    expect(groupAt(groups, 2).memberCount).toBe(999);
   });
 
   it('deduplicates groups by id', () => {
@@ -78,7 +84,7 @@ describe('extractGroupsFromPage with different selectors', () => {
     `;
     const groups = extractGroupsFromPage();
     expect(groups).toHaveLength(1);
-    expect(groups[0].name).toBe('Card Group');
+    expect(groupAt(groups, 0).name).toBe('Card Group');
   });
 
   it('works with div[role="article"]', () => {
@@ -90,7 +96,7 @@ describe('extractGroupsFromPage with different selectors', () => {
     `;
     const groups = extractGroupsFromPage();
     expect(groups).toHaveLength(1);
-    expect(groups[0].name).toBe('Article Group');
+    expect(groupAt(groups, 0).name).toBe('Article Group');
   });
 
   it('returns empty array for no matching elements', () => {

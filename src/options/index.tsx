@@ -26,6 +26,7 @@ import type {
   UserSettings,
   Platform,
 } from '../shared/types';
+import { DEFAULT_SHARE_SETTINGS, DEFAULT_USER_SETTINGS } from '../shared/constants';
 
 interface OptionsState {
   activeTab: 'groups' | 'templates' | 'images' | 'settings';
@@ -52,31 +53,6 @@ interface OptionsState {
     onCancel: () => void;
   } | null;
 }
-
-const DEFAULT_SHARE_SETTINGS: ShareSettings = {
-  mode: 'share_original',
-  caption: '',
-  firstComment: '',
-  useSpintax: false,
-  delayBetweenGroups: 90000,
-  safetyLevel: 'balanced',
-  overnightPause: true,
-  overnightStart: '22:00',
-  overnightEnd: '07:00',
-  maxPostsPerDay: 20,
-};
-
-const DEFAULT_USER_SETTINGS: UserSettings = {
-  theme: 'system',
-  language: 'en',
-  showShareButton: true,
-  shareButtonPosition: 'after_share',
-  autoDetectGroups: true,
-  confirmBeforeShare: true,
-  soundNotifications: true,
-  desktopNotifications: true,
-  analyticsOptIn: false,
-};
 
 const PLATFORM_LABELS: Record<Platform, string> = {
   facebook: 'Facebook',
@@ -209,8 +185,38 @@ function App() {
     setState(s => ({ ...s, syncing: { ...s.syncing, [platform]: true }, lastSyncResult: null }));
 
     try {
-      await chrome.tabs.create({ url, active: true });
-      await new Promise(resolve => setTimeout(resolve, 8000));
+      const tab = await chrome.tabs.create({ url, active: true });
+      if (!tab.id) throw new Error('Failed to create tab');
+
+      // Wait for page to fully load with polling, longer timeout for WhatsApp
+      const maxWait = platform === 'whatsapp' ? 60000 : 30000;
+      const startTime = Date.now();
+      let pageLoaded = false;
+
+      while (Date.now() - startTime < maxWait) {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs[0];
+        if (
+          activeTab?.status === 'complete' &&
+          activeTab.url?.includes(
+            platform === 'whatsapp' ? 'web.whatsapp.com' : url.replace('https://', '')
+          )
+        ) {
+          pageLoaded = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+
+      if (!pageLoaded) {
+        throw new Error('Page did not load in time. Please ensure you are logged in.');
+      }
+
+      // Extra wait for WhatsApp Web to render chat list
+      if (platform === 'whatsapp') {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+
       const result = await chrome.runtime.sendMessage({ type: messageType });
       if (result?.success && result.groups) {
         setState(s => ({
@@ -221,11 +227,14 @@ function App() {
       } else {
         setState(s => ({
           ...s,
-          lastSyncResult: `❌ ${result.error || 'Failed - make sure page loaded fully'}`,
+          lastSyncResult: `❌ ${result.error || 'Failed - make sure you are logged in and page loaded fully'}`,
         }));
       }
     } catch (error) {
-      setState(s => ({ ...s, lastSyncResult: `❌ ${error}` }));
+      setState(s => ({
+        ...s,
+        lastSyncResult: `❌ ${error instanceof Error ? error.message : String(error)}`,
+      }));
     } finally {
       setState(s => ({ ...s, syncing: { ...s.syncing, [platform]: false } }));
     }
@@ -242,7 +251,7 @@ function App() {
       'Delete this group?',
       async () => {
         await chrome.runtime.sendMessage({ type: 'DELETE_GROUP', id });
-        refresh();
+        await refresh();
         showToast('Group deleted', 'success');
       },
       closeConfirm
@@ -494,9 +503,7 @@ function App() {
               groups={state.groups}
               groupLists={state.groupLists}
               onSyncGroups={handleSyncGroups}
-              onSaveGroup={handleSaveGroup}
               onDeleteGroup={handleDeleteGroup}
-              onSaveGroupList={handleSaveGroupList}
               onDeleteGroupList={handleDeleteGroupList}
               onOpenGroupModal={openGroupModal}
               onOpenListModal={openListModal}
@@ -509,7 +516,6 @@ function App() {
           <div id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" tabIndex={0}>
             <TemplatesTab
               templates={state.templates}
-              onSaveTemplate={handleSaveTemplate}
               onDeleteTemplate={handleDeleteTemplate}
               onOpenTemplateModal={openTemplateModal}
             />
@@ -520,7 +526,6 @@ function App() {
           <div id="panel-images" role="tabpanel" aria-labelledby="tab-images" tabIndex={0}>
             <ImagesTab
               imageSets={state.imageSets}
-              onSaveImageSet={handleSaveImageSet}
               onDeleteImageSet={handleDeleteImageSet}
               onOpenImageSetModal={openImageSetModal}
             />
@@ -592,13 +597,13 @@ function App() {
               <h3 id="confirm-title">Confirm</h3>
             </div>
             <div className="fgp-modal-body">
-              <p>{state.confirmDialog.message}</p>
+              <p>{state.confirmDialog?.message ?? ''}</p>
             </div>
             <div className="fgp-modal-footer">
               <button
                 className="fgp-btn fgp-btn-secondary"
                 onClick={() => {
-                  state.confirmDialog.onCancel();
+                  state.confirmDialog?.onCancel();
                   closeConfirm();
                 }}
               >
@@ -607,7 +612,7 @@ function App() {
               <button
                 className="fgp-btn fgp-btn-danger"
                 onClick={() => {
-                  state.confirmDialog.onConfirm();
+                  state.confirmDialog?.onConfirm();
                   closeConfirm();
                 }}
                 autoFocus
@@ -1269,7 +1274,9 @@ function TemplatesTab({
                   {template.settings.mode === 'share_original' ? 'Share Original' : 'Repost as Me'}
                 </span>
                 <span>{template.settings.safetyLevel}</span>
-                <span>Delay: {Math.round(template.settings.delayBetweenGroups / 1000)}s</span>
+                <span>
+                  Delay: {Math.round((template.settings.delayBetweenGroups ?? 90000) / 1000)}s
+                </span>
               </div>
             </div>
           ))}
@@ -1291,14 +1298,24 @@ function TemplateModal({
   const [name, setName] = useState(template.name);
   const [caption, setCaption] = useState(template.caption);
   const [firstComment, setFirstComment] = useState(template.firstComment || '');
-  const [mode, setMode] = useState<ShareSettings['mode']>(template.settings.mode);
-  const [useSpintax, setUseSpintax] = useState(template.settings.useSpintax);
-  const [delayBetweenGroups, setDelayBetweenGroups] = useState(
-    template.settings.delayBetweenGroups
+  const [mode, setMode] = useState<ShareSettings['mode']>(
+    template.settings.mode ?? DEFAULT_SHARE_SETTINGS.mode
   );
-  const [safetyLevel, setSafetyLevel] = useState(template.settings.safetyLevel);
-  const [overnightPause, setOvernightPause] = useState(template.settings.overnightPause);
-  const [maxPostsPerDay, setMaxPostsPerDay] = useState(template.settings.maxPostsPerDay);
+  const [useSpintax, setUseSpintax] = useState(
+    template.settings.useSpintax ?? DEFAULT_SHARE_SETTINGS.useSpintax
+  );
+  const [delayBetweenGroups, setDelayBetweenGroups] = useState(
+    template.settings.delayBetweenGroups ?? DEFAULT_SHARE_SETTINGS.delayBetweenGroups
+  );
+  const [safetyLevel, setSafetyLevel] = useState<ShareSettings['safetyLevel']>(
+    template.settings.safetyLevel ?? DEFAULT_SHARE_SETTINGS.safetyLevel
+  );
+  const [overnightPause, setOvernightPause] = useState(
+    template.settings.overnightPause ?? DEFAULT_SHARE_SETTINGS.overnightPause
+  );
+  const [maxPostsPerDay, setMaxPostsPerDay] = useState(
+    template.settings.maxPostsPerDay ?? DEFAULT_SHARE_SETTINGS.maxPostsPerDay
+  );
   const [saving, setSaving] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const modalRef = useRef<HTMLDivElement>(null);
@@ -1458,9 +1475,9 @@ function TemplateModal({
                 onChange={e => setSafetyLevel(e.target.value as ShareSettings['safetyLevel'])}
                 className="fgp-select"
               >
-                <option value="fast">Fast (30-60s)</option>
-                <option value="balanced">Balanced (60-120s)</option>
-                <option value="safe">Safe (120-180s)</option>
+                <option value="fast">Fast (70-80s between groups)</option>
+                <option value="balanced">Balanced (90-120s between groups)</option>
+                <option value="safe">Safe (150-240s between groups)</option>
               </select>
             </div>
           </div>
@@ -1476,6 +1493,10 @@ function TemplateModal({
                 max="3600000"
                 step="5000"
               />
+              <span className="fgp-form-hint">
+                Total wait per group = this delay + a safety jitter (fast 10-20s, balanced 30-60s,
+                safe 90-180s).
+              </span>
             </div>
             <div className="fgp-form-field">
               <label htmlFor="template-max-posts">Max Posts/Day</label>

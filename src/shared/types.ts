@@ -64,6 +64,8 @@ export interface ScheduledShare {
   status: ShareJobStatus;
   progress?: ShareProgress;
   checkpoint?: JobCheckpoint;
+  /** Earliest time the next group may be processed (alarm-driven tick). */
+  nextRunAt?: number;
 }
 
 export type ShareJobStatus =
@@ -110,7 +112,6 @@ export interface ShareResult {
   startedAt: number;
   completedAt?: number;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
-  isFreeShare: boolean;
 }
 
 export interface ImageSet {
@@ -140,7 +141,6 @@ export interface UserSettings {
   soundNotifications: boolean;
   desktopNotifications: boolean;
   analyticsOptIn: boolean;
-  plan: 'free' | 'pro';
 }
 
 export interface StorageSchema {
@@ -153,7 +153,6 @@ export interface StorageSchema {
   userSettings: UserSettings;
   dailyPosts: number;
   dailyPostsDate: string;
-  freeSharesUsed: number;
   fbSession?: {
     userId: string;
     name: string;
@@ -168,6 +167,11 @@ export interface JobCheckpoint {
   jobState: ShareJobState;
   completedGroups: GroupResult[];
   currentGroupIndex: number;
+  /** Group whose share was in progress when the checkpoint was written. */
+  inFlightGroupId?: string;
+  inFlightIndex?: number;
+  /** Earliest time the next group may be processed (alarm-driven tick). */
+  nextRunAt?: number;
   updatedAt: number;
 }
 
@@ -293,6 +297,7 @@ export interface ShareResultData {
   success: boolean;
   error?: string;
   anomaly?: Anomaly;
+  stepsCompleted?: string[];
 }
 
 export interface Anomaly {

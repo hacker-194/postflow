@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { GroupList, ScheduledShare, ShareResult, UserSettings } from '../shared/types';
+import { DEFAULT_USER_SETTINGS } from '../shared/constants';
 
 interface PopupState {
   activeTab: 'dashboard' | 'lists' | 'scheduled' | 'history' | 'settings';
@@ -687,17 +688,7 @@ function App() {
     groupLists: [],
     scheduledShares: [],
     shareHistory: [],
-    userSettings: {
-      theme: 'system',
-      language: 'en',
-      showShareButton: true,
-      shareButtonPosition: 'after_share',
-      autoDetectGroups: true,
-      confirmBeforeShare: true,
-      soundNotifications: true,
-      desktopNotifications: true,
-      analyticsOptIn: false,
-    },
+    userSettings: DEFAULT_USER_SETTINGS,
     dailyPosts: 0,
     loading: true,
   });
@@ -748,15 +739,18 @@ function App() {
       const userSettings = unwrap(userSettingsRes);
       const dailyPosts = unwrap(dailyPostsRes) ?? 0;
 
-      setState(s => ({
-        ...s,
-        groupLists,
-        scheduledShares,
-        shareHistory,
-        userSettings: userSettings || s.userSettings,
-        dailyPosts,
-        loading: false,
-      }));
+      setState(
+        s =>
+          ({
+            ...s,
+            groupLists,
+            scheduledShares,
+            shareHistory,
+            userSettings: userSettings || s.userSettings,
+            dailyPosts,
+            loading: false,
+          }) as PopupState
+      );
     } catch (error) {
       console.error('Failed to load data:', error);
       setState(s => ({ ...s, loading: false }));

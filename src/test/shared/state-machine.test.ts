@@ -171,6 +171,7 @@ describe('state-machine', () => {
       const partialResults: GroupResult[] = [];
       const result = createFailureState(reason, partialResults);
       expect(result.status).toBe('failed');
+      if (result.status !== 'failed') throw new Error('expected a failed state');
       expect(result.reason).toBe('captcha');
       expect(result.partialResults).toEqual([]);
     });
@@ -187,6 +188,7 @@ describe('state-machine', () => {
       };
       const result = createInterruptedState('sw-restart', checkpoint);
       expect(result.status).toBe('interrupted');
+      if (result.status !== 'interrupted') throw new Error('expected an interrupted state');
       expect(result.reason).toBe('sw-restart');
       expect(result.checkpoint).toEqual(checkpoint);
     });
@@ -197,6 +199,7 @@ describe('state-machine', () => {
       const scheduledAt = Date.now();
       const result = createInitialState(scheduledAt);
       expect(result.status).toBe('queued');
+      if (result.status !== 'queued') throw new Error('expected a queued state');
       expect(result.scheduledAt).toBe(scheduledAt);
     });
   });

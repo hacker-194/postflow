@@ -1,4 +1,4 @@
-import type { ShareSettings, GroupList, Template, ImageSet } from './types';
+import type { ShareSettings, GroupList, Template, ImageSet, UserSettings } from './types';
 
 export function sanitizeHtml(input: string): string {
   const div = document.createElement('div');
@@ -94,6 +94,8 @@ export function validateSpintax(input: string): { valid: boolean; error?: string
   return { valid: true };
 }
 
+const MAX_SPINTAX_VARIATIONS = 1000;
+
 export function parseSpintax(input: string): string[] {
   const result: string[] = [''];
   let depth = 0;
@@ -121,6 +123,10 @@ export function parseSpintax(input: string): string[] {
         }
         result.length = 0;
         result.push(...newResult);
+        // Cap exponential growth
+        if (result.length > MAX_SPINTAX_VARIATIONS) {
+          result.length = MAX_SPINTAX_VARIATIONS;
+        }
         currentOption = '';
         options = [];
       } else {
@@ -183,6 +189,11 @@ export function sanitizeSettings(input: unknown): Partial<ShareSettings> {
   if (typeof obj.useSpintax === 'boolean') {
     sanitized.useSpintax = obj.useSpintax;
   }
+  if (Array.isArray(obj.imageSetIds)) {
+    sanitized.imageSetIds = obj.imageSetIds
+      .filter((id): id is string => typeof id === 'string' && validateImageSetId(id))
+      .slice(0, 50);
+  }
   if (typeof obj.delayBetweenGroups === 'number') {
     sanitized.delayBetweenGroups = Math.max(5000, Math.min(obj.delayBetweenGroups, 3600000));
   }
@@ -241,9 +252,7 @@ export function sanitizeUserSettings(input: unknown): Partial<UserSettings> {
   if (typeof obj.analyticsOptIn === 'boolean') {
     sanitized.analyticsOptIn = obj.analyticsOptIn;
   }
-  if (obj.plan && ['free', 'pro'].includes(obj.plan as string)) {
-    sanitized.plan = obj.plan as UserSettings['plan'];
-  }
+  // Legacy backups may still carry `plan` / `freeSharesUsed`; they are ignored.
   return sanitized;
 }
 

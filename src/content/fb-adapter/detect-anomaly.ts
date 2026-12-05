@@ -47,7 +47,7 @@ function checkAnomalyType(doc: Document, type: AnomalyType): Anomaly | null {
       // Handle :has-text pseudo-selector (not standard, need manual check)
       if (selector.includes(':has-text(')) {
         const textMatch = selector.match(/:has-text\("([^"]+)"\s*i?\)/);
-        if (textMatch) {
+        if (textMatch?.[1]) {
           const searchText = textMatch[1].toLowerCase();
           const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
           while (walker.nextNode()) {
@@ -115,6 +115,7 @@ function checkNetworkErrors(): Anomaly | null {
 }
 
 function isVisible(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   const style = getComputedStyle(el);
   return (
     style.display !== 'none' &&

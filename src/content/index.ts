@@ -13,6 +13,11 @@ window.addEventListener('beforeunload', () => {
 
 // Listen for messages from background
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  // Verify sender is this extension (prevents data leaks from malicious pages)
+  if (sender.id !== chrome.runtime.id) {
+    sendResponse({ success: false, error: 'Unauthorized sender' });
+    return true;
+  }
   if (message.type === 'SYNC_GROUPS') {
     // This is now handled by background via executeScript
     sendResponse({ success: false, error: 'Use background SYNC_GROUPS instead' });

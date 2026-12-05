@@ -77,6 +77,12 @@ describe('Security', () => {
     it('removes invalid safetyLevel', () => {
       expect(sanitizeSettings({ safetyLevel: 'invalid' }).safetyLevel).toBeUndefined();
     });
+    it('keeps valid imageSetIds and drops invalid ones', () => {
+      const result = sanitizeSettings({
+        imageSetIds: ['images_one', 'not-an-image-set', 42],
+      });
+      expect(result.imageSetIds).toEqual(['images_one']);
+    });
   });
 
   describe('sanitizeGroupList', () => {
@@ -97,7 +103,7 @@ describe('Security', () => {
     it('clamps groupIds length', () => {
       const manyIds = Array.from({ length: 600 }, (_, i) => 'g' + i);
       const list = sanitizeGroupList({ name: 'Test', groupIds: manyIds, color: '#1877f2' });
-      expect(list.groupIds.length).toBe(500);
+      expect(list.groupIds?.length).toBe(500);
     });
     it('validates color format', () => {
       const list = sanitizeGroupList({ name: 'Test', groupIds: ['g1'], color: 'invalid' });

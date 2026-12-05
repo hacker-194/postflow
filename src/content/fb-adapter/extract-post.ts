@@ -42,7 +42,7 @@ export async function extractPostPreview(container: Element): Promise<PostExtrac
   return {
     success: false,
     error: `All strategies failed: ${triedStrategies.join(', ')}`,
-    data: null,
+    data: undefined,
     strategyUsed: 'none',
   };
 }
@@ -70,7 +70,7 @@ async function tryStrategy(
     (url && urlStrategy.validate(url));
 
   if (!hasData) {
-    return { success: false, error: 'No post data found', data: null };
+    return { success: false, error: 'No post data found', data: undefined };
   }
 
   // Determine video/reel status
@@ -139,6 +139,7 @@ export function extractPostPreviewSync(container: Element | null): PostPreview |
   const imgs = root.getElementsByTagName('img');
   for (let i = 0; i < imgs.length; i++) {
     const img = imgs[i];
+    if (!img) continue;
     const src = img.getAttribute('src') || (img as HTMLImageElement).src;
     if (
       src &&
@@ -166,7 +167,7 @@ export function extractPostPreviewSync(container: Element | null): PostPreview |
   ) as HTMLAnchorElement;
   // A comment link carries ?comment_id=..., which opens the comment instead of the post;
   // the post permalink is the bare path.
-  const url = (postLink?.href || window.location.href).split('?')[0];
+  const url = (postLink?.href ?? window.location.href).split('?')[0] ?? '';
 
   return {
     url,

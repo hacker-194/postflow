@@ -4,14 +4,22 @@
  */
 
 import { logger } from '../shared/logger';
-import type { ShareSettings } from '../shared/types';
+import type { ShareSettings, Anomaly, AnomalyType } from '../shared/types';
+
+type ShareExecutionResponse = {
+  success: boolean;
+  cancelled?: boolean;
+  error?: string;
+  anomaly?: Anomaly;
+};
 
 export async function performShareInContentScript(
   postUrl: string,
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): Promise<{ success: boolean; error?: string; anomaly?: import('../shared/types').Anomaly }> {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): Promise<ShareExecutionResponse> {
   return new Promise(resolve => {
     // Find a Facebook tab
     chrome.tabs.query({ url: '*://*.facebook.com/*' }, tabs => {
@@ -22,16 +30,21 @@ export async function performShareInContentScript(
       }
 
       // First navigate to the post if needed
-      chrome.tabs.update(tab.id, { url: postUrl }, updatedTab => {
+      chrome.tabs.update(tab.id, { url: postUrl, active: confirmBeforeShare }, updatedTab => {
         if (chrome.runtime.lastError) {
           resolve({ success: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        const tabId = updatedTab?.id;
+        if (!tabId) {
+          resolve({ success: false, error: 'Tab update failed' });
           return;
         }
 
         // Facebook's SPA needs a few seconds to paint the post before its action bar
         // (and the share control in it) exists.
         setTimeout(() => {
-          executeShareInTab(updatedTab!.id!, groupId, groupName, settings).then(resolve);
+          executeShareInTab(tabId, groupId, groupName, settings, confirmBeforeShare).then(resolve);
         }, 7000);
       });
     });
@@ -42,14 +55,15 @@ async function executeShareInTab(
   tabId: number,
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): Promise<{ success: boolean; error?: string; anomaly?: import('../shared/types').Anomaly }> {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): Promise<ShareExecutionResponse> {
   return new Promise(resolve => {
     chrome.scripting.executeScript(
       {
         target: { tabId },
         func: performShareAutomation,
-        args: [groupId, groupName, settings],
+        args: [groupId, groupName, settings, confirmBeforeShare],
       },
       results => {
         if (chrome.runtime.lastError) {
@@ -68,6 +82,7 @@ async function executeShareInTab(
             success: false,
             error: result?.error || 'Share failed',
             anomaly: result?.anomaly,
+            cancelled: result?.cancelled,
           });
         }
       }
@@ -75,11 +90,12 @@ async function executeShareInTab(
   });
 }
 
-function performShareAutomation(
+export function performShareAutomation(
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): { success: boolean; error?: string; anomaly?: import('../shared/types').Anomaly } {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): ShareExecutionResponse {
   try {
     // This function runs in the content script context
     // It will be injected via executeScript
@@ -134,7 +150,7 @@ function performShareAutomation(
           success: false,
           error: `Share dialog has no Group destination (dialog: ${seen}); Group posting not supported in this dialog variant`,
           anomaly: {
-            type: 'unsupported-variant',
+            type: 'unexpected-dialog',
             message: 'Share dialog lacks Group tiles',
             recoverable: false,
           },
@@ -163,31 +179,39 @@ function performShareAutomation(
     // Step 6: Set caption if provided
     if (settings.caption) {
       const captionInput = findCaptionInput(shareDialog);
-      if (captionInput) {
-        if (captionInput.tagName === 'TEXTAREA') {
-          (captionInput as HTMLTextAreaElement).value = settings.caption;
-        } else {
-          captionInput.textContent = settings.caption;
-        }
-        captionInput.dispatchEvent(new Event('input', { bubbles: true }));
-        sleep(300);
+      if (!captionInput) {
+        return { success: false, error: 'Caption input not found' };
       }
+      if (captionInput.tagName === 'TEXTAREA') {
+        (captionInput as HTMLTextAreaElement).value = settings.caption;
+      } else {
+        captionInput.textContent = settings.caption;
+      }
+      captionInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sleep(300);
     }
 
     // Step 7: Set first comment if provided
     if (settings.firstComment) {
       const commentInput = findFirstCommentInput(shareDialog);
-      if (commentInput) {
-        commentInput.value = settings.firstComment;
-        commentInput.dispatchEvent(new Event('input', { bubbles: true }));
-        sleep(300);
+      if (!commentInput) {
+        return { success: false, error: 'First comment input not found' };
       }
+      commentInput.value = settings.firstComment;
+      commentInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sleep(300);
     }
 
     // Step 8: Find and click post button
     const postButton = findPostButton(shareDialog);
     if (!postButton) {
       return { success: false, error: 'Post button not found' };
+    }
+    if (
+      confirmBeforeShare &&
+      !window.confirm(`Post this to "${groupName}" now? Cancel skips only this group.`)
+    ) {
+      return { success: false, cancelled: true, error: 'Posting cancelled by user' };
     }
     postButton.click();
     sleep(1500);
@@ -232,8 +256,10 @@ function performShareAutomation(
     ).filter(dialog => isVisible(dialog));
     // Facebook stacks overlays; the newest (last) one is the share sheet on top.
     for (let i = dialogs.length - 1; i >= 0; i--) {
-      const text = (dialogs[i].textContent || '').toLowerCase();
-      if (terms.some(term => text.includes(term))) return dialogs[i];
+      const dialog = dialogs[i];
+      if (!dialog) continue;
+      const text = (dialog.textContent || '').toLowerCase();
+      if (terms.some(term => text.includes(term))) return dialog;
     }
     return null;
   }
@@ -361,23 +387,36 @@ function performShareAutomation(
     return true;
   }
 
-  function detectAnomaly(doc: Document = document): import('../shared/types').Anomaly | null {
-    // Simplified anomaly detection for inline execution
-    const anomalySelectors: Record<import('../shared/types').AnomalyType, string[]> = {
-      captcha: ['iframe[src*="captcha" i]', 'div[id*="captcha" i]'],
-      checkpoint: [':has-text("Checkpoint" i)', ':has-text("Verify your identity" i)'],
-      'rate-limit': [':has-text("temporarily blocked" i)', ':has-text("too many" i)'],
-    };
+  function detectAnomaly(doc: Document = document): Anomaly | null {
+    // Simplified anomaly detection for inline execution. A list (not a Record) so a
+    // missing AnomalyType is a compile error instead of a silently skipped check.
+    const anomalySelectors: Array<[AnomalyType, string[]]> = [
+      ['captcha', ['iframe[src*="captcha" i]', 'div[id*="captcha" i]']],
+      ['checkpoint', [':has-text("Checkpoint" i)', ':has-text("Verify your identity" i)']],
+      ['rate-limit', [':has-text("temporarily blocked" i)', ':has-text("too many" i)']],
+      ['temporarily-blocked', [':has-text("temporarily blocked" i)']],
+      [
+        'sharing-disabled',
+        [':has-text("sharing disabled" i)', ':has-text("not allowed to share" i)'],
+      ],
+      [
+        'admin-approval-required',
+        [':has-text("admin approval" i)', ':has-text("awaiting admin" i)'],
+      ],
+      ['unexpected-dialog', [':has-text("something went wrong" i)', ':has-text("try again" i)']],
+      ['network-error', [':has-text("network error" i)', ':has-text("connection lost" i)']],
+    ];
 
-    for (const [type, selectors] of Object.entries(anomalySelectors)) {
+    for (const [type, selectors] of anomalySelectors) {
       for (const sel of selectors) {
         if (sel.includes(':has-text(')) {
-          const match = sel.match(/:has-text\("([^"]+)"\s*i?\)/);
-          if (match) {
+          const needle = sel.match(/:has-text\("([^"]+)"\s*i?\)/)?.[1]?.toLowerCase();
+          if (needle && doc.body) {
             const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) {
               const node = walker.currentNode;
-              if (!node.textContent?.toLowerCase().includes(match[1].toLowerCase())) continue;
+              const text = node.textContent ?? '';
+              if (!text.toLowerCase().includes(needle)) continue;
               // Post bodies and comments often mention these words; only a banner
               // outside the feed is an actual block.
               if (node.parentElement?.closest('[role="article"], [role="feed"]')) continue;
@@ -408,6 +447,7 @@ function performShareAutomation(
   }
 
   function isVisible(el: Element): boolean {
+    if (!(el instanceof HTMLElement)) return false;
     const style = getComputedStyle(el);
     return (
       style.display !== 'none' &&

@@ -112,12 +112,13 @@ export function createPostButtonStrategy(): SelectorStrategy<HTMLButtonElement> 
           text.includes('게시') ||
           text.includes('paylaş')
         ) {
-          if (isVisible(btn) && !btn.disabled) return btn as HTMLButtonElement;
+          if (isVisible(btn) && !(btn as HTMLButtonElement).disabled)
+            return btn as HTMLButtonElement;
         }
       }
       return null;
     },
-    validate: el => isVisible(el) && !el.disabled,
+    validate: el => isVisible(el) && !(el as HTMLButtonElement).disabled,
   };
 }
 
@@ -323,6 +324,7 @@ export function createPostUrlStrategy(): SelectorStrategy<string> {
 }
 
 function isVisible(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   const style = getComputedStyle(el);
   return (
     style.display !== 'none' &&

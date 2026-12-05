@@ -44,7 +44,8 @@ import {
   generateSecureId,
 } from '../shared/security';
 import { scheduleShareJob, cancelShareJob, processScheduledShares } from './scheduler';
-import { recoverJobs } from './job-runner';
+import { executeShareJob } from './job-runner';
+import { DEFAULT_SHARE_SETTINGS } from '../shared/constants';
 
 const VALID_MESSAGE_TYPES: BackgroundMessageType[] = [
   'SCHEDULE_SHARE',
@@ -223,13 +224,19 @@ async function handleMessage(
       case 'GET_WHATSAPP_GROUPS': {
         const groups = await getAll<Group>('groups');
         const waGroups = Object.values(groups).filter(g => g.platform === 'whatsapp');
-        sendResponse({ success: true, data: waGroups.map(g => ({ id: g.id, name: g.name })) });
+        sendResponse({
+          success: true,
+          data: waGroups.map(g => ({ id: g.id, name: g.name, platform: g.platform })),
+        });
         break;
       }
       case 'GET_MESSENGER_GROUPS': {
         const groups = await getAll<Group>('groups');
         const msGroups = Object.values(groups).filter(g => g.platform === 'messenger');
-        sendResponse({ success: true, data: msGroups.map(g => ({ id: g.id, name: g.name })) });
+        sendResponse({
+          success: true,
+          data: msGroups.map(g => ({ id: g.id, name: g.name, platform: g.platform })),
+        });
         break;
       }
       case 'GET_CURRENT_MESSAGE': {
@@ -278,14 +285,24 @@ type ScheduleSharePayload = {
   postPreview: PostPreview;
   groupListId: string;
   groupIds?: string[];
-  settings: ShareSettings;
+  /** Partial: callers commonly send only what they changed. */
+  settings: Partial<ShareSettings>;
   scheduledAt: number;
 };
 
-async function handleScheduleShare(
+export async function handleScheduleShare(
   payload: ScheduleSharePayload,
   sendResponse: (response: MessageResponse) => void
 ): Promise<void> {
+  if (
+    !payload ||
+    !Number.isFinite(payload.scheduledAt) ||
+    payload.scheduledAt < Date.now() - 5000
+  ) {
+    sendResponse({ success: false, error: 'Invalid or expired schedule time' });
+    return;
+  }
+
   // Validate postUrl
   if (!payload.postUrl || !validateFacebookUrl(payload.postUrl)) {
     sendResponse({ success: false, error: 'Invalid Facebook post URL' });
@@ -325,7 +342,7 @@ async function handleScheduleShare(
   }
 
   // Validate settings numeric bounds
-  const settings = sanitizeSettings(payload.settings);
+  const sanitizedSettings = sanitizeSettings(payload.settings);
   if (
     typeof payload.settings?.delayBetweenGroups === 'number' &&
     payload.settings.delayBetweenGroups < 5000
@@ -340,6 +357,12 @@ async function handleScheduleShare(
     sendResponse({ success: false, error: 'maxPostsPerDay must be between 1 and 500' });
     return;
   }
+
+  // Merge with defaults to ensure complete ShareSettings object
+  const settings: ShareSettings = {
+    ...DEFAULT_SHARE_SETTINGS,
+    ...sanitizedSettings,
+  };
 
   const shareId = generateSecureId('share');
   const now = Date.now();
@@ -370,6 +393,9 @@ async function handleScheduleShare(
   await scheduleShareJob(share);
 
   sendResponse({ success: true, data: shareId });
+  if (share.scheduledAt <= Date.now()) {
+    await executeShareJob(shareId);
+  }
 }
 
 async function handleCancelShare(
@@ -398,6 +424,8 @@ async function handleGetShareProgress(
 
 type ExtractedGroup = { id: string; name: string; url?: string; memberCount?: number };
 
+const NO_TAB_ERROR = 'no matching tab is open';
+
 /**
  * Run the extractor in every open tab for a platform, scrolling the (virtualised)
  * list between passes, and keep the richest result. Picking a single tab by index was
@@ -414,7 +442,7 @@ async function collectPagedFromTabs<T extends { id: string }>(
   let items: T[] = [];
   const errors: string[] = [];
 
-  if (tabs.length === 0) errors.push('no matching tab is open');
+  if (tabs.length === 0) errors.push(NO_TAB_ERROR);
 
   for (const tab of tabs) {
     if (tab.id === undefined) continue;
@@ -497,20 +525,18 @@ function extractGroupsFromPage(): ExtractedGroup[] {
 
   const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/groups/"]'));
   for (const anchor of anchors) {
-    const href = anchor.getAttribute('href') || '';
-    const match = href
-      .split('?')[0]
-      .replace(/\/+$/, '')
-      .match(/\/groups\/([^/]+)$/);
-    if (!match) continue;
+    const href = anchor.getAttribute('href');
+    if (!href) continue;
+    const parts = href.split('?')[0]?.replace(/\/+$/, '');
+    if (!parts) continue;
+    const match = parts.match(/\/groups\/([^/]+)$/);
+    if (!match?.[1]) continue;
     const id = match[1];
     if (RESERVED.includes(id.toLowerCase()) || seenIds.has(id)) continue;
 
-    const firstText = anchor.querySelector('[dir="auto"]')?.textContent || anchor.textContent || '';
-    const name = firstText
-      .split(/Last active/i)[0]
-      .replace(/\s+/g, ' ')
-      .trim();
+    const autoEl = anchor.querySelector('[dir="auto"]');
+    const firstText = (autoEl?.textContent ?? anchor.textContent ?? '') as string;
+    const name = (firstText.split(/Last active/i)[0] ?? '').replace(/\s+/g, ' ').trim();
     if (name.length < 2 || seenNames.has(name.toLowerCase())) continue;
 
     seenIds.add(id);
@@ -685,6 +711,11 @@ async function collectWhatsAppChats(): Promise<{ chats: WhatsAppChat[]; errors: 
     extractWhatsAppChatsFromPage,
     scrollWhatsAppChatList
   );
+  // Check for special NOT_LOGGED_IN error in extraction results
+  const notLoggedInError = errors.find(e => e.includes('NOT_LOGGED_IN'));
+  if (notLoggedInError) {
+    return { chats: [], errors: [notLoggedInError] };
+  }
   return { chats: items, errors };
 }
 
@@ -693,15 +724,29 @@ async function handleSyncWhatsAppGroups(
   sendResponse: (response: MessageResponse) => void
 ): Promise<void> {
   const { chats, errors } = await collectWhatsAppChats();
+
+  // Check for NOT_LOGGED_IN error first
+  const notLoggedInError = errors.find(e => e.includes('NOT_LOGGED_IN'));
+  if (notLoggedInError) {
+    sendResponse({
+      success: false,
+      error:
+        'Please log in to WhatsApp Web first. Open web.whatsapp.com, scan the QR code, then try sync again.',
+    });
+    return;
+  }
+
   // ponytail: "is this chat a group" is a heuristic (avatar markers + sender-prefixed
   // preview). If nothing matches, keep every chat instead of syncing nothing.
   const groups = chats.some(chat => chat.isGroup) ? chats.filter(chat => chat.isGroup) : chats;
 
   if (groups.length === 0) {
-    sendResponse({
-      success: false,
-      error: `No WhatsApp groups found. Open web.whatsapp.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`,
-    });
+    // Distinguish "no tab" from "tab open but nothing extracted": the two need
+    // different actions from the user.
+    const error = errors.includes(NO_TAB_ERROR)
+      ? 'No WhatsApp Web tab open. Open web.whatsapp.com while logged in and try again.'
+      : `No WhatsApp groups found. Open web.whatsapp.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`;
+    sendResponse({ success: false, error });
     return;
   }
   await saveGroups(groups, 'whatsapp');
@@ -718,10 +763,10 @@ async function handleSyncMessengerGroups(
     scrollMessengerThreadList
   );
   if (groups.length === 0) {
-    sendResponse({
-      success: false,
-      error: `No Messenger groups found. Open messenger.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`,
-    });
+    const error = errors.includes(NO_TAB_ERROR)
+      ? 'No Messenger tab open. Open messenger.com while logged in and try again.'
+      : `No Messenger groups found. Open messenger.com while logged in and try again.${errors[0] ? ` (${errors[0]})` : ''}`;
+    sendResponse({ success: false, error });
     return;
   }
   await saveGroups(groups, 'messenger');
@@ -744,21 +789,41 @@ async function saveGroups(
 
 type WhatsAppChat = { id: string; name: string; isGroup: boolean };
 
-// Current WhatsApp Web renders chat rows as role="row" inside a virtualised
-// #pane-side grid, with the chat name in a [title] attribute.
+// Current WhatsApp Web renders chat rows in a virtualised #pane-side grid.
+// Structure varies by version; we try multiple selector strategies.
 function extractWhatsAppChatsFromPage(): WhatsAppChat[] {
+  // Strategy 1: Modern WhatsApp Web (2024+) - chat rows in #pane-side
+  // Strategy 2: Legacy selectors for older versions
   const rowSelectors = [
+    // Modern: data-testid based
+    '#pane-side [data-testid^="chat-list-item-"]',
+    '#pane-side [data-testid="cell-frame-container"]',
+    // Modern: role-based
     '#pane-side [role="row"]',
-    '#pane-side [data-testid^="list-item-"]',
-    '[data-testid="cell-frame-container"]',
-    '[role="listitem"]',
+    '#pane-side [role="listitem"]',
+    // Fallback: any clickable chat row in the side pane
+    '#pane-side div[tabindex="-1"]',
+    // Legacy
     '[data-testid="chat-list-item"]',
+    '[data-testid="conversation-list-item"]',
+    '[role="listitem"]',
   ];
-  const groupMarkers = ['[data-icon="default-group"]', '[data-testid="group-avatar"]'];
+
+  // Group indicators in WhatsApp Web
+  const groupMarkers = [
+    '[data-icon="default-group"]',
+    '[data-testid="group-avatar"]',
+    '[data-testid="default-group-icon"]',
+    'span[data-icon="group"]',
+    'svg[data-icon="group"]',
+  ];
+
   // Group previews are prefixed with the sender ("Alice: hi", "~Alice: hi", "You: hi");
   // one-to-one chats show the bare message.
   const senderPrefix = /(^|\s)(?:~?[^:\n]{1,60}?|You)\s?:\s/;
+
   const chats: WhatsAppChat[] = [];
+  const seenIds = new Set<string>();
 
   const clean = (value: string) =>
     value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
@@ -766,28 +831,70 @@ function extractWhatsAppChatsFromPage(): WhatsAppChat[] {
   for (const selector of rowSelectors) {
     const rows = document.querySelectorAll(selector);
     if (rows.length === 0) continue;
+
     for (const row of rows) {
+      // Try multiple ways to get the chat name
+      let name = '';
       const titleEl = row.querySelector('[title]');
-      const name = clean(
-        titleEl?.getAttribute('title') ??
-          (row.querySelector('[dir="auto"]') as HTMLElement | null)?.textContent ??
-          ''
-      );
+      if (titleEl?.getAttribute('title')) {
+        name = clean(titleEl.getAttribute('title')!);
+      } else {
+        // Try dir="auto" elements which usually contain the name
+        const autoEls = row.querySelectorAll('[dir="auto"]');
+        for (const el of autoEls) {
+          const text = clean(el.textContent || '');
+          if (text.length >= 2 && text.length <= 100 && !text.includes('\n')) {
+            name = text;
+            break;
+          }
+        }
+      }
+
+      // Fallback: try data-testid for name
+      if (!name) {
+        const nameEl = row.querySelector(
+          '[data-testid="cell-frame-title"], [data-testid="contact-name"], [data-testid="chat-name"]'
+        );
+        if (nameEl?.textContent) {
+          name = clean(nameEl.textContent);
+        }
+      }
+
       if (name.length < 2) continue;
+
       const id = 'wa_' + name.replace(/\s+/g, '_').toLowerCase();
-      if (chats.some(chat => chat.id === id)) continue;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+
       const preview = (row.textContent || '').replace(name, ' ');
       // A phone number as the chat title is a one-to-one chat, never a group.
       const looksLikePhone = /^\+?[\d][\d\s()-]{6,}$/.test(name);
-      chats.push({
-        id,
-        name,
-        isGroup:
-          !looksLikePhone &&
-          (groupMarkers.some(marker => row.querySelector(marker)) || senderPrefix.test(preview)),
-      });
+
+      const isGroup =
+        !looksLikePhone &&
+        (groupMarkers.some(marker => row.querySelector(marker)) || senderPrefix.test(preview));
+
+      chats.push({ id, name, isGroup });
     }
+
     if (chats.length > 0) break;
+  }
+
+  // If no chats found at all, the user might not be logged in
+  // Check for QR code or login screen
+  if (chats.length === 0) {
+    const qrCode = document.querySelector(
+      '[data-testid="qrcode"], [data-ref], canvas[aria-label*="QR"], .qr-code, [aria-label*="Scan"]'
+    );
+    const loginScreen = document.querySelector(
+      '[data-testid="intro-screen"], .landing-wrapper, [data-testid="login-screen"]'
+    );
+    if (qrCode || loginScreen) {
+      // Throw a special error that will be caught and surfaced to user
+      throw new Error(
+        'NOT_LOGGED_IN: Please log in to WhatsApp Web first by scanning the QR code.'
+      );
+    }
   }
 
   return chats;
@@ -814,12 +921,12 @@ function extractMessengerGroupsFromPage(): ExtractedGroup[] {
 
   const anchors = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href*="/t/"]'));
   for (const anchor of anchors) {
-    const href = anchor.getAttribute('href') || '';
-    const match = href
-      .split('?')[0]
-      .replace(/\/+$/, '')
-      .match(/(?:messages\/)?t\/([^/]+)$/);
-    if (!match) continue;
+    const href = anchor.getAttribute('href');
+    if (!href) continue;
+    const parts = href.split('?')[0]?.replace(/\/+$/, '');
+    if (!parts) continue;
+    const match = parts.match(/(?:messages\/)?t\/([^/]+)$/);
+    if (!match?.[1]) continue;
     const threadId = match[1];
     const id = 'ms_' + threadId;
     if (seen.has(id)) continue;
@@ -857,6 +964,6 @@ function scrollMessengerThreadList(): void {
 }
 
 export async function initializeBackground(): Promise<void> {
-  await recoverJobs();
+  // processScheduledShares recovers orphaned jobs before running anything.
   await processScheduledShares();
 }

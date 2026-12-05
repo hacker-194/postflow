@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import type { PostPreview, ShareSettings, GroupList } from '../shared/types';
+import { DEFAULT_SHARE_SETTINGS } from '../shared/constants';
 
 interface ShareSheetProps {
   preview: PostPreview;
@@ -24,29 +25,38 @@ interface ShareSheetProps {
 }
 
 export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }: ShareSheetProps) {
-  // State
-  const [mode, setMode] = useState<'share_original' | 'repost_content'>('share_original');
   const [caption, setCaption] = useState('');
-  const [firstComment, setFirstComment] = useState('');
-  const [safetyLevel, setSafetyLevel] = useState<'fast' | 'balanced' | 'safe'>('balanced');
-  const [overnightPause, setOvernightPause] = useState(true);
-  const [overnightStart, setOvernightStart] = useState('22:00');
-  const [overnightEnd, setOvernightEnd] = useState('07:00');
-  const [maxPostsPerDay, setMaxPostsPerDay] = useState(200);
+  const [safetyLevel, setSafetyLevel] = useState<ShareSettings['safetyLevel']>(
+    DEFAULT_SHARE_SETTINGS.safetyLevel
+  );
+  const [overnightPause, setOvernightPause] = useState(DEFAULT_SHARE_SETTINGS.overnightPause);
+  const [overnightStart, setOvernightStart] = useState(DEFAULT_SHARE_SETTINGS.overnightStart);
+  const [overnightEnd, setOvernightEnd] = useState(DEFAULT_SHARE_SETTINGS.overnightEnd);
+  const [maxPostsPerDay, setMaxPostsPerDay] = useState(DEFAULT_SHARE_SETTINGS.maxPostsPerDay);
   const [selectedListId, setSelectedListId] = useState<string | null>(null);
   const [selectedGroups, setSelectedGroups] = useState<Array<{ id: string; name: string }>>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [groupsForList, setGroupsForList] = useState<Array<{ id: string; name: string }>>([]);
+  const [scheduleMode, setScheduleMode] = useState(false);
+  const [scheduleDateTime, setScheduleDateTime] = useState(() => {
+    const date = new Date(Date.now() + 10 * 60 * 1000);
+    date.setSeconds(0, 0);
+    return toLocalDateTimeInputValue(date);
+  });
   const [isSharing, setIsSharing] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [actionError, setActionError] = useState('');
 
   // Must be declared before the effect below: referencing it in that effect's
   // dependency array would hit the temporal dead zone and crash the sheet.
   const loadGroupsForList = useCallback(async (listId: string) => {
     try {
       const response = await chrome.runtime.sendMessage({ type: 'GET_GROUPS_FOR_LIST', listId });
-      const groups: Array<{ id: string; name: string }> = response?.data ?? [];
-      setGroupsForList(groups.map(g => ({ id: g.id, name: g.name })));
+      const groups: Array<{ id: string; name: string; platform?: string }> = response?.data ?? [];
+      setGroupsForList(
+        groups
+          .filter(group => group.platform === 'facebook')
+          .map(group => ({ id: group.id, name: group.name }))
+      );
     } catch (error) {
       console.error('Failed to load groups:', error);
       setGroupsForList([]);
@@ -63,10 +73,18 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
     let cancelled = false;
     chrome.runtime
       .sendMessage({ type: 'GET_ALL_GROUPS' })
-      .then((response: { data?: Array<{ id: string; name: string }> } | undefined) => {
-        if (cancelled) return;
-        setGroupsForList((response?.data ?? []).map(g => ({ id: g.id, name: g.name })));
-      })
+      .then(
+        (
+          response: { data?: Array<{ id: string; name: string; platform?: string }> } | undefined
+        ) => {
+          if (cancelled) return;
+          setGroupsForList(
+            (response?.data ?? [])
+              .filter(group => group.platform === 'facebook')
+              .map(group => ({ id: group.id, name: group.name }))
+          );
+        }
+      )
       .catch(() => {
         if (!cancelled) setGroupsForList([]);
       });
@@ -77,8 +95,10 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
 
   // Auto-select first list on mount
   useEffect(() => {
-    if (groupLists.length > 0 && !selectedListId) {
-      setSelectedListId(groupLists[0].id);
+    const facebookLists = groupLists.filter(list => list.platform === 'facebook');
+    if (facebookLists.length > 0 && !selectedListId) {
+      const firstList = facebookLists[0];
+      if (firstList) setSelectedListId(firstList.id);
     }
   }, [groupLists, selectedListId]);
 
@@ -106,9 +126,9 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
 
   const collectSettings = useCallback(
     (): ShareSettings => ({
-      mode,
+      mode: 'share_original',
       caption,
-      firstComment,
+      firstComment: '',
       useSpintax: caption.includes('{') && caption.includes('|'),
       delayBetweenGroups:
         safetyLevel === 'fast' ? 30000 : safetyLevel === 'balanced' ? 60000 : 120000,
@@ -118,64 +138,52 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
       overnightEnd,
       maxPostsPerDay,
     }),
-    [
-      mode,
-      caption,
-      firstComment,
-      safetyLevel,
-      overnightPause,
-      overnightStart,
-      overnightEnd,
-      maxPostsPerDay,
-    ]
+    [caption, safetyLevel, overnightPause, overnightStart, overnightEnd, maxPostsPerDay]
   );
 
   const handleShareClick = useCallback(async () => {
     if (selectedGroups.length === 0) {
-      alert('Please select at least one group');
+      setActionError('Select at least one group to continue.');
       return;
     }
     setIsSharing(true);
+    setActionError('');
     const settings = collectSettings();
-    await onShare(preview, selectedGroups, settings);
-    onClose();
-    setIsSharing(false);
+    try {
+      await onShare(preview, selectedGroups, settings);
+      onClose();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not start sharing.');
+    } finally {
+      setIsSharing(false);
+    }
   }, [selectedGroups, collectSettings, preview, onShare, onClose]);
 
   const handleScheduleClick = useCallback(async () => {
     if (selectedGroups.length === 0) {
-      alert('Please select at least one group');
+      setActionError('Select at least one group to continue.');
       return;
     }
-    const input = prompt('Enter date/time (YYYY-MM-DD HH:MM) or "in X minutes/hours":');
-    if (!input) return;
-
-    let scheduledAt: number | null = null;
-    if (input.startsWith('in ')) {
-      const match = input.match(/in (\d+) (minute|hour)s?/i);
-      if (match) {
-        const value = parseInt(match[1]);
-        const unit = match[2].toLowerCase();
-        scheduledAt = Date.now() + (unit === 'minute' ? value * 60 * 1000 : value * 60 * 60 * 1000);
-      }
-    } else {
-      const date = new Date(input);
-      if (!isNaN(date.getTime())) {
-        scheduledAt = date.getTime();
-      }
-    }
-
-    if (!scheduledAt) {
-      alert('Invalid format. Use YYYY-MM-DD HH:MM or "in X minutes"');
+    const scheduledAt = new Date(scheduleDateTime).getTime();
+    if (!Number.isFinite(scheduledAt) || scheduledAt < Date.now() + 5000) {
+      setActionError('Choose a schedule time in the future.');
       return;
     }
 
     setIsSharing(true);
-    const settings = collectSettings();
-    await onSchedule(preview, selectedGroups, settings, scheduledAt);
-    onClose();
-    setIsSharing(false);
-  }, [selectedGroups, collectSettings, preview, onSchedule, onClose]);
+    setActionError('');
+    try {
+      const settings = collectSettings();
+      await onSchedule(preview, selectedGroups, settings, scheduledAt);
+      onClose();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'Could not schedule sharing.');
+    } finally {
+      setIsSharing(false);
+    }
+  }, [selectedGroups, collectSettings, preview, onSchedule, onClose, scheduleDateTime]);
+
+  const facebookLists = groupLists.filter(list => list.platform === 'facebook');
 
   // Render post preview
   const renderPreview = () => (
@@ -216,61 +224,22 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
     </div>
   );
 
-  // Render share mode selector
-  const renderModeSelector = () => (
-    <div>
-      <label className="fgp-section-label">How to share</label>
-      <div className="fgp-mode-buttons">
-        <button
-          className={`fgp-mode-btn ${mode === 'share_original' ? 'fgp-active' : ''}`}
-          onClick={() => setMode('share_original')}
-        >
-          <div className="fgp-mode-main">Share the post</div>
-          <div className="fgp-mode-sub">Keeps author & video</div>
-        </button>
-        <button
-          className={`fgp-mode-btn ${mode === 'repost_content' ? 'fgp-active' : ''}`}
-          onClick={() => setMode('repost_content')}
-        >
-          <div className="fgp-mode-main">Post as me</div>
-          <div className="fgp-mode-sub">New post from you</div>
-        </button>
-      </div>
-    </div>
-  );
-
   // Render caption input
   const renderCaption = () => (
-    <div style={{ marginBottom: '20px' }}>
-      <label className="fgp-section-label">Add a caption (optional)</label>
+    <div className="fgp-caption-section">
+      <label className="fgp-section-label" htmlFor="fgp-caption">
+        Add a caption <span className="fgp-optional">(optional)</span>
+      </label>
       <textarea
+        id="fgp-caption"
         className="fgp-textarea"
-        placeholder="What's on your mind? Use {option1|option2} for Spintax..."
+        placeholder="Add a note for your groups..."
         value={caption}
         onChange={e => setCaption(e.target.value)}
       />
-      <div className="fgp-button-row">
-        <button
-          className="fgp-secondary-btn"
-          onClick={() => setCaption(caption + ' {option1|option2}')}
-        >
-          Insert Spintax
-        </button>
-        <button className="fgp-secondary-btn">Use Template</button>
-      </div>
-    </div>
-  );
-
-  // Render first comment input
-  const renderFirstComment = () => (
-    <div style={{ marginBottom: '20px' }}>
-      <label className="fgp-section-label">First comment (optional)</label>
-      <textarea
-        className="fgp-textarea fgp-textarea-sm"
-        placeholder="First comment to post..."
-        value={firstComment}
-        onChange={e => setFirstComment(e.target.value)}
-      />
+      {caption.includes('{') && caption.includes('|') && (
+        <span className="fgp-help-text">A different variation will be chosen for each group.</span>
+      )}
     </div>
   );
 
@@ -279,16 +248,51 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
     <div style={{ marginBottom: '20px' }}>
       <div className="fgp-group-selector-header">
         <label className="fgp-section-label" style={{ marginBottom: 0 }}>
-          Select Groups
+          Choose groups
         </label>
-        <span className="fgp-group-count">{selectedGroups.length} groups selected</span>
+        <span className="fgp-group-count">
+          {selectedGroups.length} selected
+          {filteredGroups.length > 0 && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="fgp-text-button"
+                onClick={() => {
+                  setSelectedGroups(selected =>
+                    Array.from(
+                      new Map(
+                        [...selected, ...filteredGroups].map(group => [group.id, group])
+                      ).values()
+                    )
+                  );
+                }}
+              >
+                Select all
+              </button>
+            </>
+          )}
+          {selectedGroups.length > 0 && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="fgp-text-button"
+                onClick={() => setSelectedGroups([])}
+              >
+                Clear
+              </button>
+            </>
+          )}
+        </span>
       </div>
       <div className="fgp-group-lists">
-        {groupLists.map(list => (
+        {facebookLists.map(list => (
           <button
             key={list.id}
             className={`fgp-list-btn ${selectedListId === list.id ? 'fgp-active' : ''}`}
             onClick={() => handleListSelect(list.id)}
+            aria-pressed={selectedListId === list.id}
             style={{
               borderColor: list.color,
               color: selectedListId === list.id ? 'white' : list.color,
@@ -309,7 +313,20 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
       <div className="fgp-group-list">
         {filteredGroups.length === 0 ? (
           <div style={{ padding: '20px', textAlign: 'center', color: '#65676b' }}>
-            {groupsForList.length === 0 ? 'No groups in this list' : 'No matching groups'}
+            {groupsForList.length === 0 ? (
+              <>
+                <p>No Facebook groups found yet.</p>
+                <button
+                  type="button"
+                  className="fgp-secondary-btn fgp-empty-action"
+                  onClick={() => chrome.runtime.openOptionsPage()}
+                >
+                  Manage and sync groups
+                </button>
+              </>
+            ) : (
+              'No groups match your search.'
+            )}
           </div>
         ) : (
           filteredGroups.map(group => (
@@ -328,15 +345,30 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
     </div>
   );
 
-  // Render advanced settings
+  const renderScheduleTime = () => (
+    <div className="fgp-setting-group" style={{ marginBottom: '20px' }}>
+      <label className="fgp-setting-label" htmlFor="fgp-schedule-datetime">
+        Schedule for
+      </label>
+      <input
+        id="fgp-schedule-datetime"
+        className="fgp-time-input"
+        type="datetime-local"
+        min={toLocalDateTimeInputValue(new Date(Date.now() + 5000))}
+        value={scheduleDateTime}
+        onChange={event => setScheduleDateTime(event.target.value)}
+      />
+      <span style={{ color: '#65676b', fontSize: '13px' }}>
+        The scheduler checks every minute, so sharing may start up to a minute late. Each group
+        needs your confirmation and brings Facebook to the foreground.
+      </span>
+    </div>
+  );
+
   const renderAdvancedSettings = () => (
     <div className="fgp-advanced">
-      <details
-        className="fgp-details"
-        open={showAdvanced}
-        onToggle={() => setShowAdvanced(!showAdvanced)}
-      >
-        <summary className="fgp-summary">Sending Settings</summary>
+      <details className="fgp-details">
+        <summary className="fgp-summary">More options</summary>
         <div className="fgp-settings-grid">
           <div className="fgp-setting-group">
             <label className="fgp-setting-label">Safety Level</label>
@@ -411,7 +443,9 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
               value={maxPostsPerDay}
               min="1"
               max="500"
-              onChange={e => setMaxPostsPerDay(parseInt(e.target.value) || 200)}
+              onChange={e =>
+                setMaxPostsPerDay(parseInt(e.target.value) || DEFAULT_SHARE_SETTINGS.maxPostsPerDay)
+              }
             />
           </div>
         </div>
@@ -440,32 +474,50 @@ export function ShareSheet({ preview, groupLists, onClose, onShare, onSchedule }
         </div>
         <div className="fgp-content">
           {renderPreview()}
-          {renderModeSelector()}
           {renderCaption()}
-          {renderFirstComment()}
           {renderGroupSelector()}
           {renderAdvancedSettings()}
+          {scheduleMode && renderScheduleTime()}
+          {actionError && (
+            <div className="fgp-action-error" role="alert">
+              {actionError}
+            </div>
+          )}
+        </div>
+        <div className="fgp-action-note">
+          Facebook will ask you to confirm each group before posting.
         </div>
         <div className="fgp-footer">
-          <button className="fgp-btn fgp-cancel-btn" onClick={onClose}>
-            Cancel
-          </button>
           <button
-            className="fgp-btn fgp-schedule-btn"
-            onClick={handleScheduleClick}
-            disabled={isSharing}
+            type="button"
+            className="fgp-text-button"
+            onClick={() => {
+              setScheduleMode(value => !value);
+              setActionError('');
+            }}
+            aria-expanded={scheduleMode}
           >
-            Schedule
+            {scheduleMode ? 'Share now instead' : 'Schedule for later'}
           </button>
           <button
             className="fgp-btn fgp-share-btn"
-            onClick={handleShareClick}
+            onClick={scheduleMode ? handleScheduleClick : handleShareClick}
             disabled={isSharing || selectedGroups.length === 0}
           >
-            {isSharing ? 'Sharing...' : 'Share Now'}
+            {isSharing ? 'Starting...' : scheduleMode ? 'Schedule share' : 'Share now'}
           </button>
         </div>
       </div>
     </div>
   );
+}
+
+function toLocalDateTimeInputValue(date: Date): string {
+  const rounded = new Date(date);
+  if (rounded.getSeconds() || rounded.getMilliseconds()) {
+    rounded.setMinutes(rounded.getMinutes() + 1, 0, 0);
+  }
+  return new Date(rounded.getTime() - rounded.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 16);
 }

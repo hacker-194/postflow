@@ -1,7 +1,7 @@
 {
   "name": "Free Group Poster",
   "short_name": "FGP",
-  "description": "Free, open-source Chrome extension for sharing posts to multiple Facebook groups and WhatsApp groups. Built as an alternative to commercial MultiGroupPoster.",
+  "description": "Free, open-source extension for sharing Facebook posts to groups with confirmation before each post.",
   "version": "1.0.0",
   "manifest_version": 3,
   "icons": {
@@ -21,24 +21,20 @@
   },
   "content_scripts": [
     {
-      "matches": ["*://*.facebook.com/*"],
+      "matches": ["https://*.facebook.com/*"],
       "js": ["src/content/index.ts"],
       "css": ["src/content/content.css"],
       "run_at": "document_idle",
       "world": "ISOLATED"
     },
     {
-      "matches": ["*://web.whatsapp.com/*"],
+      "matches": ["https://web.whatsapp.com/*"],
       "js": ["src/content/whatsapp.ts"],
       "run_at": "document_idle",
       "world": "ISOLATED"
     },
     {
-      "matches": [
-        "*://www.messenger.com/*",
-        "*://messenger.com/*",
-        "*://www.facebook.com/messages/*"
-      ],
+      "matches": ["https://*.messenger.com/*", "https://www.facebook.com/messages/*"],
       "js": ["src/content/messenger.ts"],
       "run_at": "document_idle",
       "world": "ISOLATED"
@@ -46,25 +42,23 @@
   ],
   "permissions": ["storage", "alarms", "notifications", "scripting", "tabs"],
   "host_permissions": [
-    "*://*.facebook.com/*",
-    "*://*.fbcdn.net/*",
-    "*://web.whatsapp.com/*",
-    "*://www.messenger.com/*",
-    "*://messenger.com/*"
+    "https://*.facebook.com/*",
+    "https://*.fbcdn.net/*",
+    "https://web.whatsapp.com/*",
+    "https://*.messenger.com/*"
   ],
   "web_accessible_resources": [
     {
       "resources": ["icons/*.png"],
       "matches": [
-        "*://*.facebook.com/*",
-        "*://web.whatsapp.com/*",
-        "*://www.messenger.com/*",
-        "*://messenger.com/*"
+        "https://*.facebook.com/*",
+        "https://web.whatsapp.com/*",
+        "https://*.messenger.com/*"
       ]
     }
   ],
   "content_security_policy": {
-    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://*.facebook.com https://*.fbcdn.net https://web.whatsapp.com https://www.messenger.com;"
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; connect-src 'self' https://*.facebook.com https://*.fbcdn.net https://web.whatsapp.com https://*.messenger.com;"
   },
   "minimum_chrome_version": "88"
 }

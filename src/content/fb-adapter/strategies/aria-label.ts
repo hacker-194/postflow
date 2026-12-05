@@ -211,6 +211,7 @@ export function createPostUrlStrategy(): SelectorStrategy<string> {
 }
 
 function isVisible(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
   const style = getComputedStyle(el);
   return (
     style.display !== 'none' &&

@@ -4,13 +4,11 @@
  */
 
 import { logger } from '../shared/logger';
-import type { ScheduledShare } from '../shared/types';
+import type { ScheduledShare, ShareSettings } from '../shared/types';
 import { getAll, get, set } from '../shared/storage';
 import { calculateDelay } from './utils';
-import { executeShareJob } from './job-runner';
-
-const ALARM_NAME = 'fgp-scheduler';
-const ALARM_PERIOD_MINUTES = 1;
+import { executeShareJob, isRunnerLive, recoverJobs } from './job-runner';
+import { ALARM_NAME, ALARM_PERIOD_MINUTES } from '../shared/constants';
 
 export async function setupAlarms(): Promise<void> {
   await chrome.alarms.clear(ALARM_NAME);
@@ -19,17 +17,24 @@ export async function setupAlarms(): Promise<void> {
 }
 
 export async function processScheduledShares(): Promise<void> {
+  // Recover any share stuck in 'running' after a service-worker restart first.
+  await recoverJobs();
   const now = Date.now();
   const scheduled = await getAll<ScheduledShare>('scheduledShares');
-  const pending = Object.values(scheduled).filter(
-    s => s.status === 'pending' && s.scheduledAt <= now
-  );
+  // Jobs advance one group per tick: a running job is due when its persisted
+  // nextRunAt has passed (the delay and overnight pause never block the worker).
+  const due = Object.values(scheduled).filter(share => {
+    if (isRunnerLive(share.id)) return false;
+    if (share.status === 'pending') return share.scheduledAt <= now;
+    if (share.status === 'running') return (share.nextRunAt ?? 0) <= now;
+    return false;
+  });
 
-  if (pending.length === 0) return;
+  if (due.length === 0) return;
 
-  logger.info('background', 'Processing scheduled shares', { count: pending.length });
+  logger.info('background', 'Processing scheduled shares', { count: due.length });
 
-  for (const share of pending) {
+  for (const share of due) {
     try {
       await executeShareJob(share.id);
     } catch (error) {
@@ -68,41 +73,6 @@ export async function getNextRunTime(): Promise<number | null> {
   if (pending.length === 0) return null;
 
   return Math.min(...pending.map(s => s.scheduledAt));
-}
-
-export function isWithinOvernightPause(settings: ShareSettings): boolean {
-  if (!settings.overnightPause || !settings.overnightStart || !settings.overnightEnd) return false;
-
-  const now = new Date();
-  const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-  const parseTime = (timeStr: string): number => {
-    const [h, m] = timeStr.split(':').map(Number);
-    return h * 60 + m;
-  };
-
-  const startMinutes = parseTime(settings.overnightStart);
-  const endMinutes = parseTime(settings.overnightEnd);
-
-  if (startMinutes < endMinutes) {
-    return currentMinutes >= startMinutes && currentMinutes < endMinutes;
-  } else {
-    return currentMinutes >= startMinutes || currentMinutes < endMinutes;
-  }
-}
-
-export function getOvernightPauseEndTime(settings: ShareSettings): Date | null {
-  if (!settings.overnightEnd) return null;
-
-  const [hours, minutes] = settings.overnightEnd.split(':').map(Number);
-  const endTime = new Date();
-  endTime.setHours(hours, minutes, 0, 0);
-
-  if (endTime <= new Date()) {
-    endTime.setDate(endTime.getDate() + 1);
-  }
-
-  return endTime;
 }
 
 export function calculateNextDelay(settings: ShareSettings, isLastGroup: boolean): number {

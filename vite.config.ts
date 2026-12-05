@@ -28,14 +28,9 @@ export default defineConfig({
     sourcemap: false,
     minify: 'esbuild',
     rollupOptions: {
-      input: {
-        background: 'src/background/index.ts',
-        content: 'src/content/index.ts',
-        'content-whatsapp': 'src/content/whatsapp.ts',
-        'content-messenger': 'src/content/messenger.ts',
-        popup: 'src/popup/index.html',
-        options: 'src/options/index.html',
-      },
+      // @crxjs derives every entry (background, content scripts, popup, options) from
+      // manifest.json. Declaring them again here emitted duplicate top-level files
+      // (x.js, constants.js, content.js, ...).
       output: {
         entryFileNames: '[name].js',
         chunkFileNames: '[name].js',

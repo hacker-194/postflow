@@ -7,8 +7,7 @@ import { logger } from '../shared/logger';
 import { setupAlarms, processScheduledShares } from './scheduler';
 import { setupMessageHandlers, initializeBackground } from './messages';
 import { initializeDefaults } from '../shared/storage';
-
-const ALARM_NAME = 'fgp-scheduler';
+import { ALARM_NAME } from '../shared/constants';
 
 logger.info('background', 'Service worker starting');
 
@@ -16,7 +15,7 @@ chrome.runtime.onInstalled.addListener(async details => {
   logger.info('background', 'Extension installed', { reason: details.reason });
   if (details.reason === 'install') {
     await initializeDefaults();
-    chrome.tabs.create({ url: chrome.runtime.getURL('options.html') });
+    chrome.runtime.openOptionsPage();
   }
   await setupAlarms();
   await initializeBackground();

@@ -20,7 +20,7 @@ test.beforeAll(async () => {
     );
   }
 
-  persistentContext = await chromium.launchPersistentContext('', {
+  persistentContext = await chromium.launchPersistentContext(process.env.FGP_E2E_PROFILE ?? '', {
     channel: 'chromium',
     headless: false,
     args: [
@@ -60,7 +60,7 @@ async function openPopup(): Promise<Page> {
 }
 
 async function clickTab(page: Page, tabName: string) {
-  await page.getByRole('button', { name: tabName, exact: true }).click();
+  await page.getByRole('tab', { name: tabName, exact: true }).click();
   await page.waitForTimeout(200); // allow React state update
 }
 
@@ -80,7 +80,7 @@ test.describe('Popup - Dashboard Tab', () => {
   test('shows platform breakdown with FB, WA, MS counts', async () => {
     const page = await openPopup();
     try {
-      await expect(page.getByText('Platforms')).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Platforms', exact: true })).toBeVisible();
       await expect(page.locator('.fgp-platform-stat').first()).toContainText('FB');
       await expect(page.locator('.fgp-platform-stat').nth(1)).toContainText('WA');
       await expect(page.locator('.fgp-platform-stat').nth(2)).toContainText('MS');
@@ -469,8 +469,12 @@ test.describe('Popup - Settings Tab', () => {
     try {
       await clickTab(page, 'Settings');
       await expect(page.getByRole('heading', { name: 'About' })).toBeVisible();
-      await expect(page.getByText('Free Group Poster')).toBeVisible();
-      await expect(page.getByText('v1.0.0')).toBeVisible();
+      await expect(
+        page.getByRole('tabpanel', { name: 'Settings' }).getByText('Free Group Poster')
+      ).toBeVisible();
+      await expect(
+        page.getByRole('tabpanel', { name: 'Settings' }).getByText('v1.0.0')
+      ).toBeVisible();
       await expect(page.getByRole('link', { name: /View on GitHub/i })).toBeVisible();
     } finally {
       await page.close();
@@ -533,12 +537,12 @@ test.describe('Popup - Tab Navigation Persistence', () => {
     const page = await openPopup();
     try {
       // Check Dashboard tab is active initially
-      const dashboardTab = page.getByRole('button', { name: 'Dashboard', exact: true });
+      const dashboardTab = page.getByRole('tab', { name: 'Dashboard', exact: true });
       await expect(dashboardTab).toHaveClass(/active/);
 
       // Click Lists tab
       await clickTab(page, 'Lists');
-      const listsTab = page.getByRole('button', { name: 'Lists', exact: true });
+      const listsTab = page.getByRole('tab', { name: 'Lists', exact: true });
       await expect(listsTab).toHaveClass(/active/);
 
       // Dashboard should no longer be active
