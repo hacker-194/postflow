@@ -54,7 +54,9 @@ export async function mountShareSheet(preview: PostPreview): Promise<void> {
 
     // Get group lists for the share sheet from the background (extension storage)
     const listsResponse = await chrome.runtime.sendMessage({ type: 'GET_GROUP_LISTS' });
-    const listsArray: GroupList[] = listsResponse?.data ?? [];
+    const listsArray: GroupList[] = (listsResponse?.data ?? []).filter(
+      (list: GroupList) => list.platform === 'facebook'
+    );
 
     // Render the share sheet
     reactRoot.render(
@@ -120,9 +122,9 @@ function injectStyles(): void {
     /* Sheet */
     .fgp-sheet {
       background: white;
-      border-radius: 16px;
+      border-radius: 18px;
       width: 100%;
-      max-width: 520px;
+      max-width: 560px;
       max-height: 90vh;
       overflow: hidden;
       display: flex;
@@ -259,6 +261,22 @@ function injectStyles(): void {
       margin-bottom: 12px;
     }
 
+    .fgp-optional,
+    .fgp-help-text {
+      color: #65676b;
+      font-size: 12px;
+      font-weight: 400;
+    }
+
+    .fgp-caption-section {
+      margin-bottom: 20px;
+    }
+
+    .fgp-help-text {
+      display: block;
+      margin-top: 6px;
+    }
+
     .fgp-mode-buttons {
       display: flex;
       gap: 8px;
@@ -341,6 +359,10 @@ function injectStyles(): void {
       color: #1877f2;
     }
 
+    .fgp-empty-action {
+      margin-top: 10px;
+    }
+
     /* Group Selector */
     .fgp-group-selector-header {
       display: flex;
@@ -352,6 +374,20 @@ function injectStyles(): void {
     .fgp-group-count {
       font-size: 13px;
       color: #65676b;
+    }
+
+    .fgp-text-button {
+      padding: 2px 0;
+      border: 0;
+      background: transparent;
+      color: #1877f2;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .fgp-text-button:hover {
+      text-decoration: underline;
     }
 
     .fgp-group-lists {
@@ -528,6 +564,22 @@ function injectStyles(): void {
       border-color: #1877f2;
     }
 
+    .fgp-action-note {
+      padding: 0 20px 10px;
+      color: #65676b;
+      font-size: 12px;
+    }
+
+    .fgp-action-error {
+      margin-top: 16px;
+      padding: 10px 12px;
+      border: 1px solid #f1b3b8;
+      border-radius: 8px;
+      background: #fff4f4;
+      color: #8a1c24;
+      font-size: 13px;
+    }
+
     /* Footer */
     .fgp-footer {
       padding: 16px 20px;
@@ -576,9 +628,28 @@ function injectStyles(): void {
       box-shadow: 0 4px 8px rgba(24, 119, 242, 0.4);
     }
 
-    .fgp-share-btn:disabled {
+    .fgp-btn:disabled {
       opacity: 0.6;
       cursor: not-allowed;
+    }
+
+    @media (max-width: 520px) {
+      .fgp-overlay {
+        padding: 8px;
+      }
+
+      .fgp-sheet {
+        max-height: 96vh;
+        border-radius: 12px;
+      }
+
+      .fgp-footer {
+        padding: 12px 16px;
+      }
+
+      .fgp-action-note {
+        padding: 0 16px 8px;
+      }
     }
 
     /* Scrollbar */
@@ -631,17 +702,12 @@ async function handleShare(
         scheduledAt: Date.now(),
       },
     };
-    console.log('[FGP] Sending SCHEDULE_SHARE', payload);
     const result = await chrome.runtime.sendMessage(payload);
-
-    if (result.success) {
-      showToast(`Sharing started to ${groups.length} groups...`);
-    } else {
-      showToast('Failed to start sharing: ' + (result.error || 'Unknown error'));
-    }
+    if (!result?.success) throw new Error(result?.error || 'Could not start sharing.');
+    showToast(`Sharing started to ${groups.length} groups...`);
   } catch (error) {
     logger.error('content', 'Share failed', { error });
-    showToast('Share failed: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    throw error;
   }
 }
 
@@ -666,17 +732,12 @@ async function handleSchedule(
         scheduledAt,
       },
     };
-    console.log('[FGP] Sending SCHEDULE_SHARE', payload);
     const result = await chrome.runtime.sendMessage(payload);
-
-    if (result.success) {
-      showToast(`Scheduled for ${new Date(scheduledAt).toLocaleString()}`);
-    } else {
-      showToast('Failed to schedule: ' + (result.error || 'Unknown error'));
-    }
+    if (!result?.success) throw new Error(result?.error || 'Could not schedule sharing.');
+    showToast(`Scheduled for ${new Date(scheduledAt).toLocaleString()}`);
   } catch (error) {
     logger.error('content', 'Schedule failed', { error });
-    showToast('Schedule failed: ' + (error instanceof Error ? error.message : 'Unknown error'));
+    throw error;
   }
 }
 

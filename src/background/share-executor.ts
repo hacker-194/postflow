@@ -6,12 +6,20 @@
 import { logger } from '../shared/logger';
 import type { ShareSettings, Anomaly, AnomalyType } from '../shared/types';
 
+type ShareExecutionResponse = {
+  success: boolean;
+  cancelled?: boolean;
+  error?: string;
+  anomaly?: Anomaly;
+};
+
 export async function performShareInContentScript(
   postUrl: string,
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): Promise<{ success: boolean; error?: string; anomaly?: Anomaly }> {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): Promise<ShareExecutionResponse> {
   return new Promise(resolve => {
     // Find a Facebook tab
     chrome.tabs.query({ url: '*://*.facebook.com/*' }, tabs => {
@@ -22,7 +30,7 @@ export async function performShareInContentScript(
       }
 
       // First navigate to the post if needed
-      chrome.tabs.update(tab.id, { url: postUrl }, updatedTab => {
+      chrome.tabs.update(tab.id, { url: postUrl, active: confirmBeforeShare }, updatedTab => {
         if (chrome.runtime.lastError) {
           resolve({ success: false, error: chrome.runtime.lastError.message });
           return;
@@ -36,7 +44,7 @@ export async function performShareInContentScript(
         // Facebook's SPA needs a few seconds to paint the post before its action bar
         // (and the share control in it) exists.
         setTimeout(() => {
-          executeShareInTab(tabId, groupId, groupName, settings).then(resolve);
+          executeShareInTab(tabId, groupId, groupName, settings, confirmBeforeShare).then(resolve);
         }, 7000);
       });
     });
@@ -47,14 +55,15 @@ async function executeShareInTab(
   tabId: number,
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): Promise<{ success: boolean; error?: string; anomaly?: Anomaly }> {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): Promise<ShareExecutionResponse> {
   return new Promise(resolve => {
     chrome.scripting.executeScript(
       {
         target: { tabId },
         func: performShareAutomation,
-        args: [groupId, groupName, settings],
+        args: [groupId, groupName, settings, confirmBeforeShare],
       },
       results => {
         if (chrome.runtime.lastError) {
@@ -73,6 +82,7 @@ async function executeShareInTab(
             success: false,
             error: result?.error || 'Share failed',
             anomaly: result?.anomaly,
+            cancelled: result?.cancelled,
           });
         }
       }
@@ -80,11 +90,12 @@ async function executeShareInTab(
   });
 }
 
-function performShareAutomation(
+export function performShareAutomation(
   groupId: string,
   groupName: string,
-  settings: ShareSettings
-): { success: boolean; error?: string; anomaly?: Anomaly } {
+  settings: ShareSettings,
+  confirmBeforeShare: boolean
+): ShareExecutionResponse {
   try {
     // This function runs in the content script context
     // It will be injected via executeScript
@@ -168,31 +179,39 @@ function performShareAutomation(
     // Step 6: Set caption if provided
     if (settings.caption) {
       const captionInput = findCaptionInput(shareDialog);
-      if (captionInput) {
-        if (captionInput.tagName === 'TEXTAREA') {
-          (captionInput as HTMLTextAreaElement).value = settings.caption;
-        } else {
-          captionInput.textContent = settings.caption;
-        }
-        captionInput.dispatchEvent(new Event('input', { bubbles: true }));
-        sleep(300);
+      if (!captionInput) {
+        return { success: false, error: 'Caption input not found' };
       }
+      if (captionInput.tagName === 'TEXTAREA') {
+        (captionInput as HTMLTextAreaElement).value = settings.caption;
+      } else {
+        captionInput.textContent = settings.caption;
+      }
+      captionInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sleep(300);
     }
 
     // Step 7: Set first comment if provided
     if (settings.firstComment) {
       const commentInput = findFirstCommentInput(shareDialog);
-      if (commentInput) {
-        commentInput.value = settings.firstComment;
-        commentInput.dispatchEvent(new Event('input', { bubbles: true }));
-        sleep(300);
+      if (!commentInput) {
+        return { success: false, error: 'First comment input not found' };
       }
+      commentInput.value = settings.firstComment;
+      commentInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sleep(300);
     }
 
     // Step 8: Find and click post button
     const postButton = findPostButton(shareDialog);
     if (!postButton) {
       return { success: false, error: 'Post button not found' };
+    }
+    if (
+      confirmBeforeShare &&
+      !window.confirm(`Post this to "${groupName}" now? Cancel skips only this group.`)
+    ) {
+      return { success: false, cancelled: true, error: 'Posting cancelled by user' };
     }
     postButton.click();
     sleep(1500);

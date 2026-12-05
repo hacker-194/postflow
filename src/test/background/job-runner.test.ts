@@ -6,7 +6,7 @@ import type {
   ScheduledShare,
   ShareSettings,
 } from '../../shared/types';
-import { DEFAULT_SHARE_SETTINGS } from '../../shared/constants';
+import { DEFAULT_SHARE_SETTINGS, DEFAULT_USER_SETTINGS } from '../../shared/constants';
 import { localDateKey } from '../../shared/date';
 
 const mocks = vi.hoisted(() => ({
@@ -194,6 +194,82 @@ describe('executeShareJob', () => {
     expect(afterSecondTick.status).toBe('completed');
     expect(afterSecondTick.nextRunAt).toBeUndefined();
     expect(afterSecondTick.progress?.completedGroups).toBe(2);
+  });
+
+  it('requires confirmation for each destination even if stored settings disable it', async () => {
+    const share = makeShare({ groupIds: ['g1'] });
+    await seed([makeGroup('g1')], share);
+    await set('userSettings', { ...DEFAULT_USER_SETTINGS, confirmBeforeShare: false });
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript.mock.calls[0]?.[4]).toBe(true);
+  });
+
+  it('expands Spintax for the selected group without changing the saved caption', async () => {
+    const share = makeShare({
+      groupIds: ['g1'],
+      settings: { ...SETTINGS, caption: 'Hello {there|friend}', useSpintax: true },
+    });
+    await seed([makeGroup('g1')], share);
+
+    await executeShareJob(share.id);
+
+    const executedSettings = mocks.performShareInContentScript.mock.calls[0]?.[3] as
+      ShareSettings | undefined;
+    expect(executedSettings?.caption).toMatch(/^Hello (there|friend)$/);
+    expect((await loadShare(share.id)).settings.caption).toBe('Hello {there|friend}');
+  });
+
+  it('records a declined destination without counting it as posted or retryable', async () => {
+    const share = makeShare({ groupIds: ['g1'] });
+    await seed([makeGroup('g1')], share);
+    mocks.performShareInContentScript.mockResolvedValue({
+      success: false,
+      cancelled: true,
+      error: 'Posting cancelled by user',
+    });
+
+    await executeShareJob(share.id);
+
+    const stored = await loadShare(share.id);
+    expect(stored.status).toBe('completed');
+    expect(stored.progress?.successfulGroups).toBe(0);
+    expect(stored.progress?.errors[0]?.retryable).toBe(false);
+    expect(await getDailyPosts()).toBe(0);
+    expect(mocks.notifyUser).toHaveBeenCalledWith(
+      share.id,
+      'completed',
+      1,
+      'Posted to 0 of 1 groups; 1 skipped or failed.'
+    );
+  });
+
+  it('refuses to send a Facebook share to a group from another platform', async () => {
+    const share = makeShare({ groupIds: ['g1'] });
+    await seed([{ ...makeGroup('g1'), platform: 'whatsapp' }], share);
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript).not.toHaveBeenCalled();
+    const stored = await loadShare(share.id);
+    expect(stored.status).toBe('failed');
+    expect(stored.progress?.errors[0]?.error).toContain('Only Facebook groups');
+  });
+
+  it('refuses the unsupported repost-content mode instead of sharing the original', async () => {
+    const share = makeShare({
+      groupIds: ['g1'],
+      settings: { ...SETTINGS, mode: 'repost_content' },
+    });
+    await seed([makeGroup('g1')], share);
+
+    await executeShareJob(share.id);
+
+    expect(mocks.performShareInContentScript).not.toHaveBeenCalled();
+    const stored = await loadShare(share.id);
+    expect(stored.status).toBe('failed');
+    expect(stored.progress?.errors[0]?.error).toContain('Post as me mode is not supported');
   });
 
   it('schedules the overnight resume instead of waiting inside the worker', async () => {

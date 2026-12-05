@@ -30,6 +30,7 @@ import {
   getDailyPosts,
 } from '../shared/storage';
 import { transition, createInitialState } from '../shared/state-machine';
+import { expandSpintax, parseSpintax } from '../shared/spintax';
 import { calculateDelay, getOvernightPauseEndTime, isOvernightPause } from './utils';
 import { performShareInContentScript } from './share-executor';
 import { notifyUser } from './notifications';
@@ -87,11 +88,29 @@ export function recordInterruptedInFlight(checkpoint: JobCheckpoint): JobCheckpo
 }
 
 async function loadJobGroups(share: ScheduledShare): Promise<Group[]> {
+  if (share.settings.mode !== 'share_original') {
+    throw new Error('Post as me mode is not supported yet');
+  }
+
   // The share sheet sends the exact groups it was told to share; only fall back to
   // a saved list when no explicit selection was sent.
-  if (!share.groupIds?.length) return getGroupsForList(share.groupListId);
-  const allGroups = await getGroups();
-  return share.groupIds.map(id => allGroups[id]).filter((group): group is Group => Boolean(group));
+  let groups: Group[];
+  if (share.groupIds?.length) {
+    const allGroups = await getGroups();
+    const selected = share.groupIds.map(id => allGroups[id]);
+    if (selected.some(group => !group)) {
+      throw new Error('One or more selected groups no longer exist');
+    }
+    groups = selected.filter((group): group is Group => Boolean(group));
+  } else {
+    groups = await getGroupsForList(share.groupListId);
+  }
+
+  if (!groups.length) throw new Error('No Facebook groups selected');
+  if (groups.some(group => group.platform !== 'facebook')) {
+    throw new Error('Only Facebook groups can be shared from a Facebook post');
+  }
+  return groups;
 }
 
 function resumeJobState(state: ShareJobState | undefined, scheduledAt: number): ShareJobState {
@@ -117,6 +136,11 @@ function buildProgress(
     errors,
     startedAt,
   };
+}
+
+function completionMessage(progress: ShareProgress): string | undefined {
+  if (!progress.failedGroups) return undefined;
+  return `Posted to ${progress.successfulGroups} of ${progress.totalGroups} groups; ${progress.failedGroups} skipped or failed.`;
 }
 
 async function persistProgress(
@@ -245,13 +269,14 @@ export async function executeShareJob(shareId: string): Promise<void> {
     }
 
     if (index === -1) {
-      await finishJob(share, 'completed', progress, 'completed');
+      await finishJob(share, 'completed', progress, 'completed', completionMessage(progress));
       return;
     }
 
     const group = groups[index];
     if (!group) return;
 
+    const confirmBeforeShare = true;
     const maxPerDay = settings.maxPostsPerDay ?? 20;
     if ((await getDailyPosts()) >= maxPerDay) {
       errors.push({
@@ -291,11 +316,15 @@ export async function executeShareJob(shareId: string): Promise<void> {
     let abortReason: 'anomaly' | null = null;
     let abortMessage: string | undefined;
     try {
+      const groupSettings = settings.useSpintax
+        ? { ...settings, caption: expandSpintax(parseSpintax(settings.caption)) }
+        : settings;
       const result = await performShareInContentScript(
         share.postUrl,
         group.id,
         group.name,
-        settings
+        groupSettings,
+        confirmBeforeShare
       );
       attempted.add(group.id);
 
@@ -324,7 +353,7 @@ export async function executeShareJob(shareId: string): Promise<void> {
           groupName: group.name,
           error: result.error || 'Unknown error',
           timestamp: Date.now(),
-          retryable: !result.anomaly || result.anomaly.recoverable,
+          retryable: result.cancelled ? false : !result.anomaly || result.anomaly.recoverable,
         });
 
         if (result.anomaly && !result.anomaly.recoverable) {
@@ -383,7 +412,7 @@ export async function executeShareJob(shareId: string): Promise<void> {
       return;
     }
 
-    await finishJob(share, 'completed', nextProgress, 'completed');
+    await finishJob(share, 'completed', nextProgress, 'completed', completionMessage(nextProgress));
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : 'Unknown error';
     logger.error('background', 'Job execution failed', { shareId, error: errorMsg });

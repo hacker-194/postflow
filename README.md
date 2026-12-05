@@ -5,19 +5,18 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.6+-blue.svg)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-18.3-61dafb.svg)](https://react.dev/)
 
-A free, open-source Chrome extension for sharing posts to multiple Facebook groups. Built as an alternative to commercial "MultiGroupPoster" extensions.
+A free, open-source Chrome extension for user-confirmed sharing of Facebook posts to selected groups. It uses Facebook's web interface and keeps extension data local.
 
 ## Features
 
-- **Share to Multiple Groups** — Select multiple Facebook groups and share a post to all of them sequentially
-- **Spintax Support** — Use `{option1|option2|option3}` syntax for automatic content variation
-- **Scheduled Sharing** — Schedule shares for future dates/times
-- **Safety First** — Conservative delays (70-240s depending on safety level), daily limits, overnight pause (22:00-07:00)
-- **Multi-Platform** — Facebook Groups, WhatsApp Groups, Messenger Groups
-- **Templates & Images** — Save reusable caption templates and image sets
-- **History & Analytics** — Track sharing history with success/failure rates
-- **Fully Local** — No external servers, no tracking, no analytics (opt-in only)
+- **Share to Multiple Groups** — Select Facebook groups and review a confirmation before each destination
+- **Spintax Captions** — Use `{option1|option2|option3}` to choose a caption variation for each destination
+- **Scheduled Sharing** — Schedule a one-time share; Chrome must be running, starts may be up to a minute late, and each group still requires confirmation
+- **Pacing Controls** — Configure delays, a daily limit (20 by default), and an overnight pause
+- **Local Data** — Group lists, settings, and history stay in browser storage
 - **Open Source** — MIT licensed, community-driven
+
+The current posting flow shares the original Facebook post. “Post as me” is not implemented yet, and WhatsApp/Messenger posting is not supported. First-comment support is experimental: if Facebook does not expose a compatible composer field, the destination fails before posting.
 
 ## Installation
 
@@ -37,7 +36,7 @@ _Coming soon_
 1. **Create Group Lists** — Open the extension options page and create group lists for Facebook, WhatsApp, or Messenger
 2. **Sync Groups** — Navigate to Facebook Groups, WhatsApp Web, or Messenger and click "Sync" to import your groups
 3. **Share a Post** — On any Facebook post, click the "Share to Groups" button (injected next to Facebook's share button)
-4. **Configure & Share** — Select groups, add caption (with Spintax if desired), choose share mode, and click "Share Now"
+4. **Configure & Share** — Select groups, add a caption (with Spintax if desired), and click "Share Now"; confirm each destination in Facebook
 
 ## Spintax Syntax
 
@@ -61,9 +60,9 @@ Nested spintax:
 
 ## Safety Features
 
-- **Conservative Delays**: the configured base delay (default 60s) plus a safety jitter — fast 70-80s, balanced 90-120s, safe 150-240s between groups
-- **Daily Limit**: Maximum 200 posts per day (configurable), reset at local midnight
-- **Overnight Pause**: Automatic pause 22:00-07:00 local time; the job sleeps outside the browser and resumes by itself
+- **Pacing**: each group waits for the configured base delay plus safety-level jitter; a one-minute alarm checks when the next group is due
+- **Daily Limit**: Maximum 20 posts per day by default (configurable up to 500), reset at local midnight
+- **Overnight Pause**: Automatic pause 22:00-07:00 local time; the persisted job resumes on an alarm while Chrome is running
 - **Anomaly Detection**: Detects CAPTCHA, checkpoints, rate limits, blocked actions; a CAPTCHA or checkpoint always stops the job
 - **Checkpoint Recovery**: every attempt is checkpointed. After a browser or service-worker restart the job resumes at the next unattempted group and never posts the same group twice. A group that was mid-share when the worker died is marked failed ("may or may not have posted; check manually") instead of being retried.
 
@@ -86,7 +85,7 @@ src/
 │   ├── storage.ts     # IndexedDB wrapper
 │   ├── security.ts    # Sanitization, validation
 │   └── logger.ts      # Structured logging
-└── fb-adapter/     # Facebook DOM abstraction layer
+└── content/fb-adapter/ # Facebook DOM abstraction layer
     ├── strategies/    # Selector strategies (ARIA, structural, text, shadow DOM)
     ├── extract-post.ts
     ├── extract-groups.ts
@@ -121,16 +120,19 @@ npm run e2e:login    # Open Chromium with the built extension to log in manually
 
 ### E2E tests with a real session
 
-Group sync tests need a logged-in browser. Use a persistent profile once:
+The Facebook share-sheet smoke test needs a logged-in browser. It opens the sheet and
+verifies the publish button is disabled; it does not publish to any group. Use a persistent
+profile once:
 
 ```bash
 npm run build
-npm run e2e:login    # scan WhatsApp's QR and log into Facebook, then close the window
-FGP_E2E_PROFILE="$PWD/.e2e-profile" npx playwright test
+npm run e2e:login    # log into Facebook, then close the window
+FGP_E2E_PROFILE="$PWD/.e2e-profile" npx playwright test e2e/manual-login.spec.ts
 ```
 
-Without `FGP_E2E_PROFILE` each spec launches a throwaway profile, so site tests that
-need a session are skipped with a reason (they detect the WhatsApp QR screen).
+Without `FGP_E2E_PROFILE`, the real-session smoke test is skipped with a reason.
+
+The Facebook share-sheet smoke test intentionally stops before publishing. It does not validate successful posting, Facebook selector stability, or account policy compliance. Those require a deliberate manual test on an account and group where you have permission to post.
 
 ## Project Structure
 

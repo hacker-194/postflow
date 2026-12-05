@@ -94,6 +94,8 @@ export function validateSpintax(input: string): { valid: boolean; error?: string
   return { valid: true };
 }
 
+const MAX_SPINTAX_VARIATIONS = 1000;
+
 export function parseSpintax(input: string): string[] {
   const result: string[] = [''];
   let depth = 0;
@@ -121,6 +123,10 @@ export function parseSpintax(input: string): string[] {
         }
         result.length = 0;
         result.push(...newResult);
+        // Cap exponential growth
+        if (result.length > MAX_SPINTAX_VARIATIONS) {
+          result.length = MAX_SPINTAX_VARIATIONS;
+        }
         currentOption = '';
         options = [];
       } else {

@@ -185,8 +185,38 @@ function App() {
     setState(s => ({ ...s, syncing: { ...s.syncing, [platform]: true }, lastSyncResult: null }));
 
     try {
-      await chrome.tabs.create({ url, active: true });
-      await new Promise(resolve => setTimeout(resolve, 8000));
+      const tab = await chrome.tabs.create({ url, active: true });
+      if (!tab.id) throw new Error('Failed to create tab');
+
+      // Wait for page to fully load with polling, longer timeout for WhatsApp
+      const maxWait = platform === 'whatsapp' ? 60000 : 30000;
+      const startTime = Date.now();
+      let pageLoaded = false;
+
+      while (Date.now() - startTime < maxWait) {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeTab = tabs[0];
+        if (
+          activeTab?.status === 'complete' &&
+          activeTab.url?.includes(
+            platform === 'whatsapp' ? 'web.whatsapp.com' : url.replace('https://', '')
+          )
+        ) {
+          pageLoaded = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+
+      if (!pageLoaded) {
+        throw new Error('Page did not load in time. Please ensure you are logged in.');
+      }
+
+      // Extra wait for WhatsApp Web to render chat list
+      if (platform === 'whatsapp') {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+
       const result = await chrome.runtime.sendMessage({ type: messageType });
       if (result?.success && result.groups) {
         setState(s => ({
@@ -197,11 +227,14 @@ function App() {
       } else {
         setState(s => ({
           ...s,
-          lastSyncResult: `❌ ${result.error || 'Failed - make sure page loaded fully'}`,
+          lastSyncResult: `❌ ${result.error || 'Failed - make sure you are logged in and page loaded fully'}`,
         }));
       }
     } catch (error) {
-      setState(s => ({ ...s, lastSyncResult: `❌ ${error}` }));
+      setState(s => ({
+        ...s,
+        lastSyncResult: `❌ ${error instanceof Error ? error.message : String(error)}`,
+      }));
     } finally {
       setState(s => ({ ...s, syncing: { ...s.syncing, [platform]: false } }));
     }
@@ -218,7 +251,7 @@ function App() {
       'Delete this group?',
       async () => {
         await chrome.runtime.sendMessage({ type: 'DELETE_GROUP', id });
-        refresh();
+        await refresh();
         showToast('Group deleted', 'success');
       },
       closeConfirm

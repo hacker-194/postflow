@@ -3,11 +3,11 @@ import type { PostPreview, ScheduledShare } from '../../shared/types';
 import { DEFAULT_SHARE_SETTINGS } from '../../shared/constants';
 import { clearAllData, get } from '../../shared/storage';
 
-const mocks = vi.hoisted(() => ({ notifyUser: vi.fn() }));
+const mocks = vi.hoisted(() => ({ notifyUser: vi.fn(), executeShareJob: vi.fn() }));
 
 vi.mock('../../background/notifications', () => ({ notifyUser: mocks.notifyUser }));
 vi.mock('../../background/job-runner', () => ({
-  executeShareJob: vi.fn(),
+  executeShareJob: mocks.executeShareJob,
   recoverJobs: vi.fn(),
 }));
 vi.mock('../../background/share-executor', () => ({ performShareInContentScript: vi.fn() }));
@@ -53,6 +53,7 @@ describe('SCHEDULE_SHARE', () => {
     expect(stored?.settings.delayBetweenGroups).toBe(DEFAULT_SHARE_SETTINGS.delayBetweenGroups);
     expect(stored?.settings.maxPostsPerDay).toBe(DEFAULT_SHARE_SETTINGS.maxPostsPerDay);
     expect(stored?.settings.overnightStart).toBe(DEFAULT_SHARE_SETTINGS.overnightStart);
+    expect(mocks.executeShareJob).toHaveBeenCalledWith(shareId);
   });
 
   it('rejects an invalid post URL', async () => {
@@ -70,5 +71,22 @@ describe('SCHEDULE_SHARE', () => {
 
     expect(responses[0]?.success).toBe(false);
     expect(responses[0]?.error).toContain('Invalid Facebook post URL');
+  });
+
+  it('rejects an expired schedule time', async () => {
+    const responses: Array<{ success: boolean; error?: string }> = [];
+    await handleScheduleShare(
+      {
+        postUrl: PREVIEW.url,
+        postPreview: PREVIEW,
+        groupListId: 'list_test',
+        settings: {},
+        scheduledAt: 0,
+      },
+      response => responses.push(response)
+    );
+
+    expect(responses[0]?.success).toBe(false);
+    expect(responses[0]?.error).toContain('Invalid or expired schedule time');
   });
 });
